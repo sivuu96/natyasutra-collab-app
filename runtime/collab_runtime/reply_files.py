@@ -1,7 +1,7 @@
 """Files an agent returns in its reply.
 
-The agent cannot write files: it has read-only tools, and the CLI cannot confine writes to one folder in print mode.
-So a file is a block in the reply:
+An agent that is not flagged for writing cannot write files into its folder, so when the user asks for a file it returns the file as a block in the reply. A flagged agent can write into its folder, and it may still return a file this way.
+A file is a block in the reply:
 
     <file name="plan.md">
     ...the file's text...
