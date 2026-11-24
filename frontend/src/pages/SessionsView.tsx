@@ -465,7 +465,7 @@ export function SessionsView() {
             <details className="text-xs text-stone-500">
               <summary className="cursor-pointer select-none hover:text-stone-700">About sessions</summary>
               <div className="mt-2 space-y-1 rounded-md bg-stone-50 p-3">
-                <p>Each message continues this conversation, and the agent sees the earlier messages when it replies.</p>
+                <p>Each message continues this conversation. The agent keeps the conversation and its working folder between messages.</p>
                 <p>Starting a new session starts a conversation with no earlier messages.</p>
                 <p>Private sessions are visible only to you. Sharing lets project members read and watch, but not write.</p>
                 <p>Each message starts a run on the agent’s cloud runtime. The reply appears here when it finishes.</p>
