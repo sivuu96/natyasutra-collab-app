@@ -21,7 +21,10 @@ from app.models.enums import HarnessType, InvocationStatus, check_in
 
 
 class Agent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """A cloud agent. Handles are unique across the hub. Runs clone the agent's repository read-only."""
+    """A cloud agent. Handles are unique across the hub.
+
+    Runs clone the agent's repository. A run may change files in its copy only when the agent is flagged for writing.
+    """
 
     __tablename__ = "agents"
     __table_args__ = (

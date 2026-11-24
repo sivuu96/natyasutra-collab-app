@@ -28,7 +28,7 @@ Browser ──(cookie + CSRF)──▶ Hub ──(identity token, then lease; be
 - **Hub to Cloud Run.** The hub signs each run request with the dispatcher account's identity token. Cloud Run accepts only callers holding the `run.invoker` role on the runtime service, so the service is private. The dispatcher account cannot read secrets.
 - **Files returned by the agent.** The agent returns files in its reply rather than writing them. A file is text, checked by name and size by both the runtime and the hub, and only people who can see its run can download it. Downloads are sent as plain-text attachments with `nosniff`, so the browser never renders them.
 - **Runtime to hub.** The runtime has no account. It holds one lease, exchanges it once, and then uses a 15-minute token for its own invocation.
-- **Runtime to secrets and GitHub.** The runtime's account (`agent-runtime`) can read two named secrets. The GitHub token it creates covers one repository: read-only, or write for a run of an agent the operator flagged, which is requested only for the push after the agent has finished. The agent never sees it.
+- **Runtime to secrets, GitHub and the session bucket.** The runtime's account (`agent-runtime`) can read two named secrets and read and write the session bucket. The GitHub token it creates covers one repository: read-only for clones, or write for a run of an agent the operator flagged that asks for a push with `#commit-push`. The write token is written into the session's clone, so the agent can read it.
 
 ## 3. Threats and controls
 
@@ -42,13 +42,14 @@ Browser ──(cookie + CSRF)──▶ Hub ──(identity token, then lease; be
 | A replayed or reused run lease | One use, 10-minute lifetime, stored as a hash, revoked when a newer attempt starts, bound to the execution. |
 | A run impersonating another run | Runtime tokens name one invocation and are verified on every event. |
 | A run starting for the wrong repository | The hub checks the repository against `GITHUB_ALLOWED_REPOS` and refuses before the lease is used. |
-| A run writing to the repository | Read-only by default. Only agents the operator flags can write, and only to branches other than main or master. Their write token is requested after the agent finishes. Their edit tools are limited to the clone and denied inside `.git`. |
-| A run escaping its workspace | The clone is in a temporary directory, deleted at the end. The run user is not root, and the image has no credentials. |
+| A run writing to the repository | Read-only by default. Only agents the operator flags can change files, and their edit tools are limited to the clone and denied inside `.git`. A push needs the `#commit-push` trigger in the message; then the write token is requested, and the runtime refuses `main` and `master`. GitHub's branch rules block direct pushes to `main` (see the deployment guide). |
+| A run escaping its workspace | Edit, Write and the search tools are limited to the run's folder. The shell is not limited (see known limitations). The folder is removed at the end of each turn. The run user is not root, and the image has no credentials. |
 | Secrets leaking into logs or chat | Secrets come from Secret Manager at run time. The Anthropic key is held by the runtime's proxy and never enters the agent's process. The runtime redacts the key and `sk-ant-…` patterns from output. Logs never include message bodies or credentials. |
-| Agent reading or writing outside its folder | Read and search tools are limited by permission rules to the run's folder, tested on Linux with the pinned CLI. Reads and searches outside it are refused. |
+| Agent reading or writing outside its folder | Read, search, edit and write tools are limited by permission rules to the run's folder, tested on Linux with the pinned CLI. Reads and searches outside it are refused. The shell (`Bash`) is not limited by these rules, so it can reach files outside the folder. See known limitations. |
 | A runaway agent | Runtime timeout of 25 minutes; the sweeper fails a run after 40 minutes at most, and fails silent runs after 5 minutes. A person can stop a run. |
 | A replayed or duplicated event | Each event has a sequence number, stored once. A finished run refuses further events. |
-| Injection through repository content | The agent's tools are limited to the run's folder, and read-only unless its agent is flagged for writing. The agent cannot run commands. A session's earlier turns are labelled as history, not instructions. This reduces, but does not remove, the risk that a document the agent reads changes its answer. |
+| Injection through repository content | Read and search tools are limited to the run's folder. Edit and Write exist only for agents the operator flags. The agent has a shell, which is not limited, so a document the agent reads can try to make it run commands. Earlier turns are labelled as history, not instructions. This reduces, but does not remove, the risk. |
+| Keys reached through the shell | Accepted by the team (see known limitations). The Anthropic key and the GitHub App key are in the runtime's memory and reachable through the metadata server. Mitigations: a monthly spend cap on the Anthropic key, and rotating the keys if misuse is suspected. |
 | Malicious Markdown in a reply | Replies render as Markdown with raw HTML not rendered, images shown as text, links opened in a new tab, and unsafe link targets removed. |
 | Malicious file returned by an agent | Each file is plain text, at most 100 KB, with a safe name. Downloads are attachments with `nosniff`. |
 | Stolen dispatcher key | It can sign requests that run agents, which costs money. Rotate it (see [deployment](deployment.md#5-operating-the-hub)) and keep it only in Render. |
@@ -80,16 +81,18 @@ Agent owners can cancel runs on their agents. Session owners are the only people
 - **Shared sessions** can be read by every project member, and they show a notice to say so. The session's owner and the project's owners can send turns. Only the owner can change visibility. The owner or an admin can close it. The creator, project owners and admins can delete it; a deleted session is hidden everywhere, but its rows are kept. Private sessions are visible and writable only to their owner.
 - **Audit records** never contain message bodies.
 - **Runs** send their events to the hub only. Output text is live-only: it is streamed to the people viewing the session and is not stored, except as the final reply.
+- **Working folder.** A session's working folder summary (its file list, the changes and the diff) is stored with the session and is visible to the same people as the session's transcript. Files git ignores are not in it. Its contents are not stored in the database, except the diff.
+- **Saved state.** Each session's repository folder and conversation files are kept in a private Cloud Storage bucket for 60 days after the last turn. Only the runtime's service account can reach the bucket. Deleting a session in the hub hides it, but does not remove the bucket object: the object expires with the lifecycle rule, and the bucket keeps deleted objects for 7 more days. See [deployment](deployment.md#310-session-state-bucket).
 
 The agent's reply is stored in the channel or the session transcript, like any message. Anyone who can read the channel or the shared session can read the reply.
 
 ## 7. Agent safety rules
 
 - An agent runs only when someone asks for it in a project where it is attached. Attaching is the owner's consent for that project.
-- Cloud agents read a copy of one repository. Only agents the operator flags can change it, and they are told to push only to their own branch, when a user asks. Their read and search tools are limited to the run's folder, but they also have a shell, which is not limited. The shell can read the runtime's process memory and the Google metadata server, so the Anthropic key and the GitHub App key can be reached from it. The team accepted this trade-off deliberately. Mitigations: branch protection on `main` (must be set on GitHub), a token per run limited to one repository and expiring within an hour, and rotating the keys if misuse is suspected. Agents can also reach any network host through the shell.
+- Cloud agents work on a copy of one repository. Only agents the operator flags can change files, and a flagged agent pushes to its own branch only when the message contains `#commit-push`. The team accepted a trade-off: the agent has a shell that is not limited to its folder, and the shell can reach the runtime's memory and the Google metadata server, so the Anthropic key and the GitHub App key can be reached from it. Mitigations: branch rules on `main` (set on GitHub), a token per run limited to one repository and expiring within an hour, a spend cap on the Anthropic key, and rotating the keys if misuse is suspected. An agent can also reach any network host through its shell.
 - Repositories must be on the allow-list. Adding one is an operator action, and the GitHub App must be installed on it.
-- Agents see only the prompt and the earlier turns of their session. They have no access to other sessions, other channels, or the rest of the hub.
-- Each run is one container. Nothing carries over between runs except the transcript that the hub sends.
+- Agents see only their session's own conversation, its saved working folder, and the prompt. They have no access to other sessions, other channels, or the rest of the hub.
+- A session's saved state is the only thing that carries over between its turns: the repository folder and the CLI's conversation files, in the session's own bucket object.
 
 ## 8. Audit
 
@@ -108,12 +111,15 @@ These are known and accepted for a small trusted team. Each must be addressed be
 - **One instance.** The rate limiter, realtime fan-out and execution worker are in-process. Scaling out needs a shared rate-limit store, a message bus for realtime events, and a single leader for the worker.
 - **Dispatch retries.** A run request that reaches the service after a lost response is refused as a duplicate (`409`), because the service remembers which executions are running. A lease that is used a second time is refused as well. See [execution](components/execution.md#cloud-run-service-provider).
 - **Long-lived dispatcher key.** The hub holds a service-account key. Workload identity would remove the key; this needs a platform change.
-- **No outbound network controls on runs.** The agent's tools cannot reach the network, and the runtime's own connections go only to GitHub, Secret Manager and the Anthropic API. The service still has general network access, so restrict it with egress controls before running untrusted repositories.
-- **Pushes need no review.** A flagged agent's change goes straight to its branch. Branch protection on `main` does not cover agent branches. The runtime refuses `main` and `master`, and agents never open pull requests, but a bad change can reach the agent's branch and must be reviewed there.
+- **The shell is not confined.** The agent's shell can read the runtime's memory and the metadata server, so the Anthropic key and the GitHub App key are reachable from a run. Any file the shell can read can also be sent to any host. The team accepted this. The durable fixes are to keep the keys out of the runtime's reach (a separate identity for the agent, or a vault the agent cannot reach) and to restrict the service's outbound network. Neither is built.
+- **No outbound network controls on runs.** The service has general network access, so restrict it with egress controls before running untrusted repositories.
+- **Pushes need no review.** A flagged agent's change goes straight to its branch when the message asks for a push. Branch rules on `main` do not cover agent branches. The runtime refuses `main` and `master`, and agents never open pull requests, but a bad change can reach the agent's branch and must be reviewed there.
+- **The runtime's own checks on commits are gone.** Commits and pushes are made by the agent's git, so the runtime no longer refuses protected file names or symbolic links in a commit. An agent could commit a secret file to its branch if asked.
 - **Prompt injection.** The agent reads repository text and replies to people. A document can try to change the agent's behaviour or its answer. Confined tools limit the damage, and a flagged agent can push a bad change to its branch, so the agent's replies and pushes should be treated as suggestions, not verified facts.
 - **No review of agent replies.** Replies are not checked before they are shown. Anyone reading a reply should check claims that matter.
 - **Free-plan hosting.** Render and Supabase free plans sleep or pause and have no automatic backups. See [deployment](deployment.md#known-limits).
-- **Session memory is capped.** Old turns are dropped from long sessions. This is a functional limit, not a security control.
+- **A failed turn is not in the agent's memory.** Its message stays in the transcript, but the saved conversation stops at the last successful turn. This is a functional limit, not a security control.
+- **Deleted sessions keep their saved state for a while.** The hub hides a deleted session at once, but its bucket object expires 60 days after its last save, and the bucket keeps deleted objects for 7 days. A deletion that must erase the state at once needs a separate step.
 - **Email dependency.** Password reset depends on Brevo and a verified sender address. If email is not configured, reset requests are refused with a clear message, and operators reset passwords with `scripts.manage set-password`.
 
 ## 11. Reporting a problem

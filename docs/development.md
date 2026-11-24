@@ -31,7 +31,7 @@ Use the **Windows** Python 3.11 installation. The MSYS2 Python has a MinGW build
 If Windows Smart App Control is on, it can block the `pydantic_core` library in a local virtual environment, and the tests fail to start. Run the backend suite in a container instead:
 
 ```powershell
-docker run --rm -v "<path>ackend:/app" -w /app python:3.11-slim sh -c "pip install -q -r requirements-dev.txt && pytest -q"
+docker run --rm -v "<path>\backend:/app" -w /app python:3.11-slim sh -c "pip install -q -r requirements-dev.txt && pytest -q"
 ```
 
 ```powershell
@@ -99,6 +99,8 @@ Migrations are PostgreSQL-first. Constraint names must be wrapped in `op.f(...)`
 | `e7f8a9b0c1d2` | Password reset links: only a hash of each token is stored. Reversible: drops the table. |
 | `f8a9b0c1d2e3` | Session deletion: a `deleted_at` marker; the rows are kept. Reversible: drops the column. |
 | `a0b1c2d3e4f5` | Drops two columns nothing read: a run's result-message link and a session's closed-at time. Reversible: restores the empty columns. |
+| `b1c2d3e4f5a6` | Agents may be flagged for writing (`agents.can_write`, default off). Reversible: drops the column. |
+| `a1b2c3d4e5f6` | The session working folder: one row per saved turn (`session_workspace_turns`), with the file list, the changes and the diff. Reversible: drops the table. This is the head. |
 
 The bridge migration was checked on PostgreSQL 16: it refused with a device-backed agent present, ran after that agent was removed, and `alembic check` reported no drift. The latest migration was checked the same way: upgrade, downgrade, upgrade, then `alembic check`, with no drift.
 
@@ -128,11 +130,11 @@ With `EXECUTION_PROVIDER=fake`, a mention or session turn is queued, and the wor
 
 ```powershell
 cd runtime
-python -m pip install -r requirements.txt   # once: httpx, pyjwt, cryptography, Secret Manager client
+python -m pip install -r requirements.txt   # once: httpx, pyjwt, cryptography, Secret Manager and Cloud Storage clients
 python -m pytest -q
 ```
 
-The tests use a fake hub and a fake harness script, so they need no network and no Anthropic key.
+The tests use a fake hub and a fake harness script, so they need no network and no Anthropic key. The saved-state code is tested against a local directory and an in-memory store. The real bucket was checked separately, with a test object that was then deleted.
 
 To build the image locally, from the repository root:
 
@@ -142,7 +144,7 @@ docker build -f runtime/Dockerfile -t collab-agent-runtime:local .
 
 ## Frontend (Node 22 LTS)
 
-Use Node 22 LTS. Node 26 breaks the Vitest suite (its test setup fails before any test runs). The type check and the build work on either.
+Use Node 22 LTS. On Node 26 the Vitest suite fails before any test runs, and a Node 22 run has not yet been confirmed. The type check and the build work on either.
 
 ```powershell
 cd frontend

@@ -17,7 +17,7 @@ Source: `frontend/`. Build: `npm run build` (type-check, then Vite build). Tests
 | `/projects/:id/tasks` | `TasksView` | Tasks, with status and priority. |
 | `/projects/:id/decisions` | `DecisionsView` | Decisions and their revisions. |
 | `/projects/:id/agents` | `AgentsView` | Agents attached to the project, your agents to offer, and recent runs with their returned files and a Cancel button. |
-| `/projects/:id/sessions` | `SessionsView` | Sessions with an agent: transcript, composer, sharing, closing, deleting, and files. |
+| `/projects/:id/sessions` | `SessionsView` | Sessions with an agent: the conversation, the composer, sharing, closing, deleting, the working folder, and files. Uses the full window width. |
 | `/projects/:id/activity` | `ActivityView` | Project activity and the audit log. |
 | `/projects/:id/people` | `PeopleView` | Members, roles, and adding people by email with suggestions. |
 | `/projects/:id/search` | `SearchView` | Search across messages, tasks and decisions. |
@@ -42,6 +42,37 @@ Agent replies are shown as Markdown (`components/Markdown.tsx`), in sessions and
 - Links open in a new tab, and unsafe link targets such as `javascript:` are removed.
 
 Messages from people are shown as plain text, with mentions highlighted.
+
+## The sessions screen
+
+`SessionsView` has three parts:
+
+- **Sessions list** (left, 14rem): each session's title, agent and visibility, and whether it is closed.
+- **Conversation** (centre): the transcript, with your messages on the right in an amber bubble and the agent's replies on the left as a card. Messages from other project members in a shared session sit on the left in a grey bubble, as plain text. A reply that is being written appears as a dashed card, with "writing…" and the text as it arrives.
+- **Working folder** (right, 24rem, or below the conversation on screens narrower than 1536px): toggled from the conversation header with **Show working folder**. It is open by default only on very wide screens.
+
+Other behaviour:
+
+- **Failed or cancelled turns** keep their message in the transcript, with a red card under it that shows the reason and a **Try again** button. Try again sends the same message as a new turn.
+- **Scrolling:** the conversation follows the newest message, unless you have scrolled up to read earlier ones.
+- **Composer:** Enter sends, Shift+Enter starts a new line. It shows a character count up to 10,000. Errors appear just above it.
+- **Status:** while a turn runs, the line above the composer shows "Waiting to start" or "Working on it", with Cancel.
+- **About sessions:** a collapsed help section under the composer.
+- **Width:** the sessions tab drops the page's width limit, so the conversation uses the full window. Other pages keep the normal width. This is set in `App.tsx`, from the route.
+
+The transcript and the working folder reload when a session event arrives, so both update after each reply.
+
+## Working folder panel
+
+`WorkspaceTree` (`components/WorkspaceTree.tsx`) shows the session's working folder as a collapsible tree, from the latest saved summary (`GET .../sessions/{id}/workspace`):
+
+- **Folders** open and close with a chevron. Folders that contain changes open by default; the others start closed.
+- **Filter:** **All files**, or **Changed in last reply**, which shows only changed files and the folders above them.
+- **Changed in the last reply:** a list at the top. Clicking an item opens the folders above it and scrolls to the file.
+- **Markers:** added files have a green A, changed files an amber M, and removed files a red D (listed separately, since they are no longer in the folder). A folder with changes inside shows a dot while it is closed. The letter and the colour show the same thing.
+- **Diff:** under the tree, collapsed by default, showing all uncommitted changes against the branch, with added lines in green and removed lines in red.
+
+The panel shows only what the last saved turn reported. It does not update while a turn is running. Before the first saved turn, it says that no folder is saved yet.
 
 ## Files from runs
 
@@ -81,8 +112,9 @@ While an agent works, a progress line appears above the message box (`discussion
 | `components/ui.tsx` | Buttons, cards, inputs, labels, errors, and time formatting. |
 | `components/Markdown.tsx` | Renders an agent's reply as safe Markdown. |
 | `components/RunFiles.tsx` | Download links for a run's returned files. |
+| `components/WorkspaceTree.tsx` | The session's working folder panel: the tree, the changes list, the filter and the diff. |
 
 ## Tests
 
 - `frontend/src/**/*.test.ts(x)` cover the mention rules, run progress, streaming text, the permission rules, the client, the realtime connection, and the login and progress flows.
-- These tests do not run on Node 26 with Vitest 4 yet (a known issue; use Node 22 LTS). The type check (`npx tsc --noEmit`) and the production build do run.
+- These tests do not run on Node 26 with Vitest 4 yet (a known issue; use Node 22 LTS). In the last check on Node 26, every file failed with "Vitest failed to find the current suite". A run on Node 22 has not been confirmed, so until the suite runs, the type check (`npx tsc --noEmit`) and the production build are the checks that do run.

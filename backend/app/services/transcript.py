@@ -1,6 +1,7 @@
-"""Prompt for a session turn that runs in the cloud, where the harness has no memory of earlier turns.
+"""Prompt for a session turn that runs in the cloud.
 
-A cloud run starts in a fresh container, so Claude Code cannot resume a session from an earlier run.
+A session's conversation is restored from its saved state, so only a session's first turn, or one with no saved state,
+needs the transcript as history. This module builds that history from the transcript.
 Instead the run's prompt carries the session's earlier turns, followed by the new message. The transcript
 is built at exchange time from the session's own rows, so it is never stored in the invocation's prompt
 (which is broadcast in realtime events).

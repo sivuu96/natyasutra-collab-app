@@ -21,6 +21,7 @@ Each component also has its own page:
 | Model proxy | Inside the runtime process | Holds the Anthropic key and forwards the CLI's API calls. |
 | Claude Code CLI | A child process of the runtime, one per run | The agent itself. It reads the repository and writes the reply. |
 | Secret Manager | Google Cloud | Holds the Anthropic key and the GitHub App key. |
+| Session bucket | Google Cloud Storage, `natyasutra-agent-sessions` | Holds each session's saved state: its repository folder and Claude Code's conversation files. Read and written only by the runtime. |
 | GitHub | github.com | The repositories. The runtime reads them through a GitHub App. Read-only by default; an agent the operator flags for writing can also push to its own branch. |
 | Anthropic API | api.anthropic.com | The model. Reached only through the proxy. |
 | Brevo | brevo.com | Sends password reset emails. |
@@ -43,6 +44,7 @@ flowchart LR
     subgraph GoogleCloud[Google Cloud]
         SVC[Runtime service<br/>one warm instance]
         SM[(Secret Manager)]
+        GCS[(Session bucket)]
         IAM[Cloud Run IAM]
     end
     GH[(GitHub repositories)]
@@ -54,6 +56,7 @@ flowchart LR
     HUB -- identity token, POST /runs --> IAM --> SVC
     SVC -- lease exchange and events, runtime token --> HUB
     SVC -- read secrets --> SM
+    SVC -- session state, after each turn and at restore --> GCS
     SVC -- clone (read), push for flagged agents (write) --> GH
     SVC -- model calls through the proxy --> API
     HUB -- reset emails --> MAIL
@@ -136,11 +139,14 @@ flowchart TB
 | `agent_invocations` | One row per run: channel or session, status, prompt, error. |
 | `invocation_files` | Up to five text files a run returned, with their content. |
 | `agent_sessions`, `agent_session_messages` | Sessions with an agent, their visibility and status, and their transcripts. |
+| `session_workspace_turns` | One row per saved session turn: the working folder's file list, the changes in that turn, and the diff. Not the files themselves. |
 | `execution_outbox` | Work waiting to be dispatched: attempts, retry time, claim lease. |
 | `invocation_leases` | One-use run credentials, stored as hashes, bound to the execution. |
 | `run_events` | Every event a run sent, by sequence number, to drop duplicates. |
 
 Soft deletion: a session that is deleted keeps its rows, with `deleted_at` set. Every list, page and download hides it.
+
+The session's saved state (the repository folder and the Claude Code conversation) is not in the database. It is one archive per session in the session bucket, described in [section 7](#7-the-runtime-service-step-by-step) and [Runtime](components/runtime.md#saved-session-state).
 
 ## 5. A channel mention, end to end
 
@@ -199,16 +205,17 @@ sequenceDiagram
     H->>H: refuse if the session is closed, deleted, or a turn is running
     H->>DB: save the user's message and the invocation (one transaction)
     S->>H: exchange lease
-    H->>DB: load the session's earlier turns (up to 40, 20,000 characters)
-    H-->>S: prompt = "earlier turns" block + "New message:" + this message
-    S->>H: events ... message (saved as a session message)
+    H-->>S: prompt and message; the prompt has the earlier turns only on a session's first turn
+    S->>S: restore the session's saved state (a later turn), or start a new one (the first turn)
+    S->>H: events ... workspace summary, message (saved as a session message)
+    S->>S: save the session's state before completed
 ```
 
 - **Who may send.** The session's owner, and for a shared session also any project owner. Admins and other members can read a shared session but not send to it.
-- **The prompt.** The runtime gets the new message together with the session's earlier turns, marked as history, not instructions. The hub builds it at exchange time from the database, so the earlier turns are always current. The stored invocation keeps only the new message.
+- **The prompt.** The hub sends the runtime the new message, and the prompt. On a session's first turn, the prompt also holds the earlier turns from the transcript, marked as history, not instructions (up to 40 turns and 20,000 characters). On later turns the prompt is the new message alone.
 - **One turn at a time.** A second turn is refused until the first finishes.
 
-The agent does not keep anything between turns. Each turn is a fresh Claude Code process, and the earlier conversation comes back only through the prompt.
+The conversation carries over through the session's saved state, not through the prompt. After each successful turn, the runtime saves the session's repository folder and Claude Code's own conversation files to the session bucket. The next turn, on whichever instance it lands, restores them and resumes the conversation, the same way Claude Code resumes a conversation on a desktop. The transcript remains the record people read in the app; the saved state is what the agent remembers. See [Runtime](components/runtime.md#saved-session-state).
 
 ## 7. The runtime service, step by step
 
@@ -222,15 +229,20 @@ flowchart TD
     D -- refused --> E[stop, exit code 3]
     D -- accepted --> F[report started]
     F --> G[read the Anthropic key from Secret Manager]
-    G --> H[read the GitHub App key, make a token for one repository, read-only unless flagged for writing]
-    H --> I[new temporary folder: run-xxxx/repo]
-    I --> J[shallow clone of the branch into repo/]
-    J --> K[start the model proxy on 127.0.0.1, holding the key]
-    K --> L[start Claude Code in repo/, pointed at the proxy]
+    G --> R{saved state for this session?}
+    R -- yes --> S[restore the session folder and conversation files]
+    R -- no --> H[make a repository token and clone the branch into the folder]
+    S --> K[start the model proxy on 127.0.0.1, holding the key]
+    H --> K
+    K --> L[start Claude Code in the folder, pointed at the proxy]
     L --> M[stream its output as events, heartbeat every 30 s]
     M --> N[take file blocks out of the reply, send file events]
-    N --> O[send the reply as a message event, then completed]
-    O --> P[stop the proxy, delete the temporary folder]
+    N --> T{session turn that succeeded?}
+    T -- yes --> U[save the folder and conversation files to the bucket]
+    U --> V[send the working folder summary]
+    V --> O[send the reply as a message event, then completed]
+    T -- no --> O
+    O --> P[stop the proxy, delete the folder]
     P --> Q[200 with exit code]
 ```
 
@@ -240,14 +252,16 @@ Step by step:
 2. **Exchange.** The runtime calls the hub's exchange endpoint with the lease. The hub's checks are in [Execution](components/execution.md#one-use-run-leases). The reply holds the prompt, the repository, the branch and the runtime token.
 3. **Start.** The runtime reports `started`. If the agent type is unknown, it reports a failure and stops.
 4. **Read the key.** The Anthropic key is read from Secret Manager with the service's own account. It stays in memory.
-5. **Read the repository.** The GitHub App key is read, and a token is made that can read one repository. The runtime clones the branch (depth 50, one branch) into a new temporary folder. An empty repository is not an error: the agent is told it has no files.
+5. **Restore or clone.** For a session with a saved state, the runtime downloads it from the session bucket and unpacks the repository and the conversation files into the session's folder, which is cleared first. The agent resumes the conversation from there. Otherwise the GitHub App key is read, a token is made that can read one repository, and the runtime clones the branch (depth 50, one branch). An empty repository is not an error: the agent is told it has no files.
 6. **Start the proxy.** A local proxy starts on a random port on 127.0.0.1, with the key. Section 8 explains it.
-7. **Start Claude Code.** The CLI starts in the clone, with the arguments and environment in section 9.
+7. **Start Claude Code.** The CLI starts in the folder, with the arguments and environment in section 9. A session's first turn starts a new conversation under the session's ID; later turns resume it.
 8. **Stream.** Each complete piece of text the agent writes becomes an `output` event. A heartbeat is sent every 30 seconds, so the hub knows the run is alive.
 9. **Files.** The runtime takes `<file name="...">` blocks out of the final reply and checks them. Up to five files, at most 100 KB each, with safe names. Each good file is sent as a `file` event.
-10. **Reply.** The remaining text is sent as a `message` event, then `completed`. If the agent failed, a `failed` event carries a short code and message.
-11. **Clean up.** The proxy stops and forgets the key. The temporary folder, with the clone, is deleted.
-12. **Answer.** The HTTP response carries the exit code. The hub's dispatch thread only logs it. The result itself reached the hub as events.
+10. **Save.** After a successful session turn, the folder and the conversation files are packed and uploaded to the session bucket. The turn is not reported complete until the upload succeeds. A failed or cancelled turn saves nothing.
+11. **Summary.** After a session turn, a `workspace` event carries the folder's file list, this turn's changes and the diff. It is for display; if it fails, the turn still completes.
+12. **Reply.** The remaining text is sent as a `message` event, then `completed`. If the agent failed, a `failed` event carries a short code and message.
+13. **Clean up.** The proxy stops and forgets the key. A session's folder is deleted; its saved copy stays in the bucket. Other runs' temporary folders are deleted too.
+14. **Answer.** The HTTP response carries the exit code. The hub's dispatch thread only logs it. The result itself reached the hub as events.
 
 Limits: a run may take 25 minutes (`RUN_TIMEOUT_SECONDS`). The Cloud Run request may last 30 minutes. The runtime writes a timing line for each stage, so you can see where a run's time went.
 
@@ -285,14 +299,19 @@ This is the complete picture of what the agent gets in one run.
 
 ```
 claude
-  --allowedTools Read(//<folder>/**) Glob(//<folder>/**) Grep(//<folder>/**)
+  --allowedTools Read(//<folder>/**) Glob(//<folder>/**) Grep(//<folder>/**) Bash
+  [--disallowedTools Edit(//<folder>/.git/**) Write(//<folder>/.git/**)]   (flagged agents only)
+  [--allowedTools ... Edit(//<folder>/**) Write(//<folder>/**)]            (flagged agents only)
+  --session-id <session id>   (a session's first turn)  or  --resume <session id>  (later turns)
   --model claude-haiku-5-5
   -p "<prompt>"
   --output-format stream-json --verbose
 ```
 
-- `--allowedTools` lists the only tools that run without asking. Each is limited to the run's folder by a rule. The `//` marks an absolute path.
-- Every agent has `Bash`, which the folder rules do not limit. Read-only agents have no `Edit` or `Write`. An agent flagged for writing gets `Edit` and `Write`, limited to the same folder, with `.git/**` denied. The shell can reach the runtime's process memory and the metadata server; see [Security](security.md).
+- `--allowedTools` lists the tools that run without asking. Read, Glob and Grep are limited to the run's folder by a rule. The `//` marks an absolute path.
+- **Bash** is allowed for every run, and the folder rules do not limit it. The shell can reach the runtime's process memory and the metadata server, and any file the runtime can read. See [Security](security.md).
+- Read-only agents have no `Edit` or `Write`. A flagged agent gets `Edit` and `Write`, limited to the same folder, with `.git/**` denied to both.
+- `--session-id` and `--resume` link the run to the session's conversation. A run without a session has neither.
 - `-p` runs once, in print mode: it answers the prompt and exits.
 
 **Environment** (the whole environment; nothing is inherited):
@@ -300,30 +319,30 @@ claude
 | Variable | Value | Meaning |
 |---|---|---|
 | `PATH` | The runtime's `PATH` | Finds `git` and the CLI. |
-| `HOME` | The run's temporary folder | Claude Code keeps its settings and conversation files here, so nothing from an earlier run is visible. |
+| `HOME` | The run's `home/` folder, inside its working folder | Claude Code keeps its settings and conversation files here. For a session, these are the files saved and restored between turns. |
 | `LANG` | `C.UTF-8` | Text encoding. |
 | `ANTHROPIC_BASE_URL` | The proxy's address | Where API calls go. |
 | `ANTHROPIC_API_KEY` | `held-by-runtime` | A placeholder. The proxy adds the real key. |
 
-**Working folder.** The clone of the agent's branch. Read, Glob and Grep are limited to it.
+**Working folder.** For a session, a fixed folder named by the session ID, holding the clone (`repo/`) and the CLI's files (`home/`). It is restored from the session's saved state before the run and removed after it. For a channel mention, a fresh temporary folder.
 
 **Prompt.** The `-p` text is built in this order:
-1. The file instructions: the agent returns files as `<file name="…">` blocks, may read PDFs in ranges of 20 pages, and must treat history as history. A run for a flagged agent also gets a paragraph about editing files and not committing.
-2. If the repository is empty: a note that there are no commits and no files, and not to invent code.
-3. For a channel mention: the message text.
-4. For a session turn: "This message continues a conversation", the earlier turns in `<earlier_turns>`, then `New message:` and this turn's message.
+1. The file instructions: the agent returns files as `<file name="…">` blocks, may read PDFs in ranges of 20 pages, and must treat history as history.
+2. For a run of an agent that may write: the write instructions. They say whether the run may push, and only with `#commit-push` in the message.
+3. If the repository is empty: a note that there are no commits and no files, and not to invent code.
+4. The message. On a session's first turn, the message follows the earlier turns from the transcript, in `<earlier_turns>`, with `New message:` before it. On later turns, the message alone: the conversation itself is restored with the session.
 
-**Built into Claude Code.** The CLI adds its own system instructions and describes its tools to the model. It may also read project memory and settings files in the working folder, such as a `CLAUDE.md` in the repository, and it reads its own settings from `HOME`, which is empty for each run.
+**Built into Claude Code.** The CLI adds its own system instructions and describes its tools to the model. It may also read project memory and settings files in the working folder, such as a `CLAUDE.md` in the repository, and it reads its own settings and conversation files from `HOME`.
 
-**What it can read.** Files under the run's folder: the clone and the reply files it writes. Everything else is refused, including other folders, the process environment and other runs.
+**What it can read.** Through Read, Glob and Grep: files under the run's folder. Through Bash: anything the runtime's user can read, including files outside the folder, the process's memory and the metadata server. See [Security](security.md).
 
-**What it can write.** A read-only agent: nothing. An agent flagged for writing: its clone, and it pushes to its own branch with git when the user asks for a push. The runtime sets up the clone's push credential before the run; it does not commit or push afterwards.
+**What it can write.** Through Bash, anything the runtime's user can write, and through Edit and Write, only the folder of a flagged agent. A read-only agent has no Edit or Write, but it can still change files through Bash. A flagged agent pushes to its own branch with git only when the message contains `#commit-push`; the runtime sets up the push credential before the run.
 
-**What it can reach over the network.** Only the proxy, which forwards `/v1/` to the Anthropic API. The agent's tools cannot reach any other host.
+**What it can reach over the network.** The proxy, which forwards `/v1/` to the Anthropic API. Through Bash it can reach any network host.
 
-**What leaves the run.** Only what the runtime sends as events: streamed output, file contents, the reply text, and progress or failure messages. Output passes through a redaction step first. Any text shaped like an Anthropic key, or the exact key value, is replaced with `[redacted]`.
+**What leaves the run.** Only what the runtime sends as events: streamed output, file contents, the reply text, the working folder summary, and progress or failure messages. Output passes through a redaction step first. Any text shaped like an Anthropic key, or the exact key value, is replaced with `[redacted]`. Anything the agent sends out through its shell is not redacted.
 
-**What never reaches the agent.** The Anthropic key, the GitHub App key, the GitHub token, the runtime token, the lease, the database, other people's sessions, and other runs.
+**What never reaches the agent by design.** The Anthropic key and the GitHub App key are kept out of its environment and files, and the runtime token and lease are never given to it. They are reachable from the runtime's memory and the metadata server, which the shell can reach; see the accepted exposure in [Security](security.md). Other people's sessions and other runs are not reachable through the hub; the agent's folder holds only its own session's files. A write token is in the clone's configuration only for a run that asks for a push.
 
 ## 10. Live updates
 
@@ -402,6 +421,10 @@ A cancelled run stops at its next heartbeat, within 30 seconds, when the hub ref
 | Runtime stops mid-run (instance replaced) | No more events. The sweeper fails the run after about 5 minutes without a heartbeat. |
 | Hub restarts mid-run | A run the service already received keeps going, and its events are stored when the hub is back. If the dispatch request had not reached the service, nothing starts, and the sweeper fails the run after 15 minutes. |
 | Browser disconnects | It reconnects and replays saved events. Live-only text is missed. |
+| The session's state cannot be loaded | `failed` with `session_state_unavailable`. The agent is not started. |
+| The session's state is refused (unsafe contents) | `failed` with `session_state_invalid`. Nothing from the archive is kept. |
+| The session's state cannot be saved | `failed` with `session_state_not_saved`, and the reply is not shown. The next turn starts from the last saved state, so send the message again. |
+| The working folder summary cannot be stored | The turn still completes. A warning is logged, and the panel keeps the previous summary. |
 | Reset email cannot be sent | The request still answers the same way. The operator sees the error in the logs. |
 
 ## 13. Trust boundaries
@@ -410,9 +433,10 @@ A cancelled run stops at its next heartbeat, within 30 seconds, when the hub ref
 2. **Hub to runtime service.** Google identity token, checked by Cloud Run; only the dispatcher account can call the service.
 3. **Runtime to hub.** One-use lease for the exchange, then a 15-minute token bound to one run.
 4. **Runtime to secrets and GitHub.** The service account reads two named secrets; the GitHub token covers one repository and only reads it.
-5. **Agent to the rest of the world.** The agent sees only its run folder, and reaches only the model through the proxy. It writes only inside its clone, and only when its agent is flagged for writing.
+5. **Agent to the rest of the world.** Its file tools are confined to its folder. Its shell is not, and it can reach the model through the proxy and any other host. Edit and Write exist only for flagged agents. Its own keys are kept out of its environment, but the shell can reach them through the runtime's memory and the metadata server.
+6. **Runtime to the session bucket.** Only the runtime's service account can read or write it. Each session has one archive, saved after each successful turn and restored before the next.
 
-The agent is the least trusted party. Repository content is untrusted input to it, so the agent's tools are confined to its folder, read-only unless it is flagged for writing, and the key is kept out of its process. See [Security](security.md).
+The agent is the least trusted party. Repository content is untrusted input to it. Its file tools are confined to its folder and read-only unless it is flagged, but its shell is not confined, and that exposure is accepted (see [Security](security.md)).
 
 ## 14. Where to look in the code
 
@@ -426,20 +450,25 @@ The agent is the least trusted party. Repository content is untrusted input to i
 | Leases and runtime tokens | `backend/app/services/leases.py` |
 | Applying run events | `backend/app/services/runtime_events.py` |
 | Session prompt | `backend/app/services/transcript.py` |
+| Working folder summary (stored and read) | `backend/app/services/runtime_events.py`, `backend/app/api/sessions.py` |
 | Live updates | `backend/app/api/realtime.py`, `backend/app/realtime/hub.py` |
 | Runtime service and run | `runtime/collab_runtime/service.py`, `main.py` |
+| Session's saved state (bucket) | `runtime/collab_runtime/session_store.py` |
+| Working folder summary (built) | `runtime/collab_runtime/workspace.py` |
 | Model proxy | `runtime/collab_runtime/model_proxy.py` |
 | Claude Code arguments and environment | `runtime/collab_runtime/harness.py` |
-| Clone and tokens | `runtime/collab_runtime/github.py`, `secrets.py` |
+| Clone, tokens, push setup and agent instructions | `runtime/collab_runtime/github.py`, `publish.py`, `secrets.py` |
 | Reply files | `runtime/collab_runtime/reply_files.py` |
 | Frontend pages | `frontend/src/pages/` |
+| Working folder panel | `frontend/src/components/WorkspaceTree.tsx` |
 
 ## 15. Known limits
 
 - **One hub instance.** The worker, the sweeper, the rate limiter and the realtime fan-out run in one process.
 - **One run per runtime instance.** A message that arrives during a run starts a new instance if none is free, which is slower.
-- **No conversation memory in the CLI.** Each turn starts a fresh CLI; earlier turns come through the prompt, up to 40 turns and 20,000 characters.
-- **Writing is opt-in and limited.** Only agents the operator flags can change files and push, and only to their own branch, never to main or master. The agent cannot open pull requests. Each push is a normal fast-forward push, so a branch that moved is not overwritten. Nothing is reviewed before it is pushed.
+- **Memory depends on the saved state.** A session's conversation is saved after each successful turn. Before its first saved turn, the transcript's history (up to 40 turns and 20,000 characters) is the only memory. A failed turn is not in the saved conversation.
+- **Writing is opt-in.** Only agents the operator flags can change files, and a push needs `#commit-push` in the message. Never to main or master. The agent cannot open pull requests. Each push is a normal fast-forward push, so a branch that moved is not overwritten. Nothing is reviewed before it is pushed.
+- **The shell is not confined.** Every agent can run shell commands, which can reach what the runtime can reach. See [Security](security.md).
 - **Output is streamed as it is written.** A file's text can show in the stream before the reply is saved without it.
 
 ## 16. The run protocol in detail
@@ -456,9 +485,10 @@ This section lists every message between the hub, the runtime service and the ou
 | Runtime token | The hub, when the lease is exchanged | HS256 JWT signed with `RUNTIME_TOKEN_SECRET`. Claims: `sub` = invocation ID, `aud` = `collab-runtime`, `iss` = `collab-hub`, `iat`, `exp` | 15 minutes | `Authorization: Bearer` on every event | The hub: signature, audience, issuer, expiry and subject |
 | GitHub App JWT | The runtime, for each run | RS256 JWT signed with the App's private key. Claims: `iss` = App ID, `iat` = now minus 60 s, `exp` = now plus 540 s | About 9 minutes from signing | `Authorization: Bearer` on the token request | GitHub |
 | GitHub installation token | The runtime, for each run | Token returned by GitHub, limited to one repository with read-only contents | About one hour | `Authorization: basic` header on git commands (16.7) | GitHub |
-| GitHub write token | The runtime, only after a flagged agent's run has changed files | Token returned by GitHub, limited to one repository with contents write | About one hour | `Authorization: basic` header on the push command only (16.7) | GitHub |
+| GitHub write token | The runtime, for a run of a flagged agent whose message contains `#commit-push`, before the agent starts | Token returned by GitHub, limited to one repository with contents write | About one hour | `Authorization: basic` header in the clone's git config, which the agent can read (16.7) | GitHub |
 | Anthropic API key | Stored in Secret Manager; read by the runtime for each run | `sk-ant-…` key | Until rotated | Added by the proxy as `x-api-key` on each request to Anthropic | Anthropic |
 | Secret Manager access | Cloud Run gives the service its account (`agent-runtime`) through the metadata server | Google access token, obtained automatically | Short-lived | Secret Manager API calls | IAM: `secretAccessor` on the two secrets |
+| Session bucket access | Cloud Run gives the service its account (`agent-runtime`) through the metadata server | Google access token, obtained automatically | Short-lived | Cloud Storage API calls | IAM: `storage.objectAdmin` on the session bucket |
 | Browser session | The hub, at sign-in | Opaque token in an HttpOnly cookie; the hub stores its hash | 24 hours idle, 14 days in total | Cookie | The hub |
 | CSRF token | The hub, as the `ns_csrf` cookie | Random value | Same as the session | `X-CSRF-Token` header on writes | The hub: must match the cookie |
 
@@ -496,17 +526,21 @@ Success, `200`:
 ```json
 {
   "invocation_id": "<uuid>",
-  "prompt": "<the message, or for a session turn the transcript followed by the message>",
+  "prompt": "<the message; on a session's first turn, the transcript followed by the message>",
+  "message": "<the message alone>",
+  "session_id": "<uuid, or null for a channel mention>",
   "agent_handle": "claude",
   "harness": "claude_code",
   "runtime_token": "<HS256 JWT, 15 minutes>",
   "runtime_expires_in": 900,
   "repository": "owner/name",
-  "ref": "main"
+  "ref": "main",
+  "can_write": false,
+  "push_requested": false
 }
 ```
 
-`repository` and `ref` are `null` for an agent without a repository.
+`repository`, `ref` and `session_id` are `null` where they do not apply. `can_write` is true only for an agent the operator flagged, on a branch other than `main` or `master`. `push_requested` is true only when that flagged agent's message contains `#commit-push`.
 
 Refusals, with the body `{"detail": "<code>"}`:
 
@@ -538,7 +572,8 @@ Content-Type: application/json
 | `heartbeat` | none | Sent every 30 seconds, the first at 30 seconds, until the run finishes |
 | `output` | `text`: a complete piece of the agent's text | 20,000 characters, redacted |
 | `file` | `name`, `content` | Name: letters, digits, dots, dashes and underscores, starting with a letter or digit, up to 120 characters. Content: up to 100,000 characters |
-| `message` | `text`: the reply | 20,000 characters |
+| `workspace` | `file_count`, `total_bytes`, `files`, `changes`, `diff`, `diff_truncated` | Session turns only. Up to 2,000 files, 500 changes and 100,000 characters of diff. Each change is `added`, `changed` or `removed`. Ignored for channel runs. |
+| `message` | `text`: the reply | 20,000 characters. A longer reply is shortened with a note. |
 | `completed` | none | |
 | `failed` | `code`, `message` | Code up to 60 characters, message up to 500 |
 
@@ -561,6 +596,7 @@ What the hub does with each event:
 - Records the sequence number and type in `run_events`, for every event, including heartbeats.
 - `started`, `progress`, `output` and `heartbeat` update the run's activity time. `progress` and `output` are published live, and their text is not saved.
 - `file` saves the file, up to five per run. A repeated name or a sixth file is ignored.
+- `workspace` saves the session turn's working folder summary (file list, changes and diff) as one row for the session. It is not published live.
 - `message` saves the reply as a channel message or as a session message, and publishes it.
 - `completed` and `failed` set the final status, and publish the change.
 
@@ -608,16 +644,16 @@ Output is capped at 1,000,000 bytes. After the cap, the runtime sends one notice
 2. **Probe** (`git ls-remote`). An empty result means the repository has no commits. That is not an error: the run goes on, and the agent is told there are no files.
 3. **Clone** (`git clone --depth 50 --single-branch --branch <ref> https://github.com/<owner>/<repo>.git <folder>`). The token is sent as a header, `http.extraHeader=Authorization: basic base64("x-access-token:<token>")`. The credential helper and the askpass program are disabled, terminal prompts are off, and the command times out after 120 seconds. Error text is cleaned of the token before it is used.
 
-**Push (write runs only).** After the agent has finished and its clone has changes, the runtime requests a write token for the repository, then runs:
+**Push (flagged agents, with `#commit-push` only).** Before the agent starts, the runtime requests a write token for the repository and writes the push credential into the clone's git config, along with the commit author and `core.hooksPath=/dev/null`:
 
 ```
-git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c credential.helper= -c core.askPass= \
-    -c user.name="NatyaSutra agent" -c user.email=agent@natyasutra.invalid \
-    -c "http.extraHeader=Authorization: basic <base64 of x-access-token:TOKEN>" \
-    -C <clone> push https://github.com/<owner>/<repo>.git HEAD:refs/heads/<branch>
+git config http.https://github.com/.extraheader "Authorization: basic <base64 of x-access-token:TOKEN>"
+git config user.name "NatyaSutra agent"
+git config user.email agent@natyasutra.invalid
+git config core.hooksPath /dev/null
 ```
 
-Before that, the commit is made with `--no-verify`, after refusing files named `.env`, `.envrc`, `id_rsa`, `id_ed25519` or ending in `.pem`, `.key` or `.p12`, and refusing symbolic links. A refused push is reported, not forced.
+The agent then commits and pushes with its own git, for example `git push origin HEAD:refs/heads/<branch>`. The runtime does not commit or push after the run. It refuses to set up a push for `main` and `master`. Nothing in the runtime checks file names or links in the agent's commits. A refused push is reported by git to the agent, not forced.
 
 ### 16.8 Secrets: runtime to Secret Manager
 

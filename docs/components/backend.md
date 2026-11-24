@@ -18,7 +18,7 @@ Source: `backend/`. Entry point: `app.main:create_app`, a factory, so tests and 
 | `app/services/` | Business logic the routers call (below). |
 | `app/services/providers/` | Execution providers: the in-process fake and the Cloud Run service provider. |
 | `app/realtime/hub.py` | In-process fan-out of saved and live events to WebSocket subscribers. |
-| `migrations/` | Alembic migrations. The chain runs from `b38873a6b2ce` to `a0b1c2d3e4f5`. |
+| `migrations/` | Alembic migrations. The chain runs from `b38873a6b2ce` to the head `a1b2c3d4e5f6`. |
 | `scripts/` | Operator commands (below). |
 | `tests/` | pytest suite. Runs on SQLite; PostgreSQL integration tests run when `TEST_DATABASE_URL` is set. |
 
@@ -61,7 +61,7 @@ Startup checks: `cloud_run_service` requires the dispatcher key and the service 
 | `events.py` | `project_events` | Saved events with a per-project sequence number. |
 | `audit.py` | `audit_events` | Append-only. Never stores message bodies. |
 | `agents.py` | `agents`, `project_agents`, `agent_invocations`, `invocation_files` | An agent has a handle, a harness (`claude_code`), a repository and a branch. Attaching is the owner's consent for a project. A run has a status and an optional error. Files a run returned are kept here. |
-| `sessions.py` | `agent_sessions`, `agent_session_messages` | A session is one conversation with one agent. Visibility is `private` or `project`. Deleting sets `deleted_at`; the rows stay. |
+| `sessions.py` | `agent_sessions`, `agent_session_messages`, `session_workspace_turns` | A session is one conversation with one agent. Visibility is `private` or `project`. Deleting sets `deleted_at`; the rows stay. A workspace row holds one saved turn's working folder: its file list, its changes and its diff. The files themselves are in the session bucket, not here. |
 | `execution.py` | `execution_outbox`, `invocation_leases`, `run_events` | See [Execution](execution.md). |
 | `enums.py` | | Shared enums and check constraints. |
 
@@ -78,7 +78,7 @@ All routes are under `/api/v1`. Project routes check membership on every request
 | Tasks and decisions | `GET/POST /projects/{id}/tasks`, `GET/PATCH /projects/{id}/tasks/{task}`, `GET/POST /projects/{id}/decisions`, `GET/PATCH /projects/{id}/decisions/{decision}`, `GET /projects/{id}/decisions/{decision}/revisions` |
 | Activity, audit, search | `GET /projects/{id}/activity`, `GET /projects/{id}/audit`, `GET /projects/{id}/search` |
 | Agents and runs | `GET /me/agents`, `GET/POST /projects/{id}/agents`, `GET /projects/{id}/invocations`, `POST /projects/{id}/invocations/{invocation}/cancel`, `GET /projects/{id}/invocations/{invocation}/files/{file}` |
-| Sessions | `GET/POST /projects/{id}/sessions`, `GET /projects/{id}/sessions/{session}`, `GET .../messages`, `POST .../turns`, `POST .../visibility`, `POST .../close`, `DELETE /projects/{id}/sessions/{session}` |
+| Sessions | `GET/POST /projects/{id}/sessions`, `GET /projects/{id}/sessions/{session}`, `GET .../messages`, `GET .../workspace` (the latest working folder summary, or `null`), `POST .../turns`, `POST .../visibility`, `POST .../close`, `DELETE /projects/{id}/sessions/{session}` |
 | Live updates | `WS /api/v1/ws/projects/{id}?since=<sequence>` |
 | Runtime (internal) | `POST /api/v1/internal/executions/exchange`, `POST /api/v1/internal/executions/events` |
 | Operations | `GET /health`, `GET /ready` |
@@ -118,16 +118,18 @@ The outbox, leases and dispatch. The worker runs every `EXECUTION_WORKER_INTERVA
 
 The exchange checks a lease and returns the run's context and runtime token. Each event from a run is applied once, in order, and its effect is published. See [Execution](execution.md) and [Runtime](runtime.md#events).
 
+A `workspace` event (sent after a session turn) is stored as one `session_workspace_turns` row. It is not published live. The runtime's summary is limited on arrival: at most 2,000 files, 500 changes, and a diff of 100,000 characters. Entries that do not match the expected shape are refused with `422`.
+
 ### Sessions (`services/transcript.py`)
 
-A session's turns run one at a time. Each run carries the session's earlier turns, because the runtime keeps nothing between runs. `session_prompt` builds that prompt when the lease is exchanged:
+A session's turns run one at a time. The conversation carries over through the runtime's saved state, so a later turn sends only its own message. `session_prompt` builds the prompt when the lease is exchanged, and it includes the earlier turns only when the session has no saved state yet, which is its first turn and any session that was started before saved state existed:
 
 - The newest transcript row is this turn's own message. It is left out of the history and sent last, as `New message:`.
 - The history is limited to the latest 40 rows and 20,000 characters. Each reply is shortened to 4,000 characters, and the oldest turns are dropped first.
-- The prompt is built from the database at that moment. The stored invocation keeps only the new message.
+- The prompt is built from the database at that moment. The stored invocation keeps only the new message, which the exchange also returns on its own as `message`.
 - The earlier turns are labelled `@<agent>` for the agent and by name for people, and wrapped in `<earlier_turns>`.
 
-Limits: a long session loses its oldest turns, and the agent has no memory beyond the cap. See [Architecture](../architecture.md#6-a-session-turn).
+The exchange returns `session_id` for a session run, so the runtime can find the saved state. See [Architecture](../architecture.md#6-a-session-turn) and [Runtime](runtime.md#saved-session-state).
 
 ### Files returned by runs (`services/files.py`)
 

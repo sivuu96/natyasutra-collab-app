@@ -9,6 +9,7 @@ The production hub is three hosted pieces, plus the runtime image that agent run
 | Agent runs | Google Cloud Run service `collab-agent-runtime-service`, project `natyasutra-agents`, region `us-west1` | Runs one agent invocation at a time, from the runtime image. One warm instance is kept running. |
 | Runtime image | Artifact Registry, repository `agent-runtime` | The image the service runs. |
 | Secrets | Google Secret Manager | Anthropic API key and GitHub App private key. |
+| Session state | Google Cloud Storage bucket `natyasutra-agent-sessions`, region `us-west1` | Each session's saved repository folder and conversation files. See section 3.10. |
 
 Serving the UI from the same address as the API keeps sign-in and live updates simple: no cross-origin cookies. TLS certificates are automatic on Render. Secure cookies are on by default in production.
 
@@ -111,7 +112,7 @@ Operator commands (`scripts.manage`, `scripts.create_cloud_agent`) need the prod
 2. In PowerShell, in the `backend` folder, run the command in a temporary container, with the URL set for that command only:
 
 ```powershell
-docker run -it --rm -e DATABASE_URL="<paste the URL>" -v "<path>ackend:/app" -w /app python:3.11-slim sh -c "pip install -q -r requirements.txt && python -m scripts.manage create-user --email you@example.com --name 'Your Name'"
+docker run -it --rm -e DATABASE_URL="<paste the URL>" -v "<path>\backend:/app" -w /app python:3.11-slim sh -c "pip install -q -r requirements.txt && python -m scripts.manage create-user --email you@example.com --name 'Your Name'"
 ```
 
 Use `-it` for commands that ask for a password. The container is removed afterwards. Clear the PowerShell history if the URL was typed there.
@@ -156,7 +157,7 @@ Two service accounts, each with the least access it needs:
 
 | Account | Roles | Used by |
 |---|---|---|
-| `agent-runtime` | `roles/logging.logWriter`; `roles/secretmanager.secretAccessor` on **only** `anthropic-api-key` and `github-app-key` | The running service. It runs as this account. |
+| `agent-runtime` | `roles/logging.logWriter`; `roles/secretmanager.secretAccessor` on **only** `anthropic-api-key` and `github-app-key`; `roles/storage.objectAdmin` on the session bucket **only** | The running service. It runs as this account. |
 | `agent-dispatcher` | `roles/run.invoker` on the service, and nothing else | The hub, to send each run to the service. |
 
 The person who deploys the service needs `roles/run.admin` and `roles/iam.serviceAccountUser` on `agent-runtime`, to attach that account to the service.
@@ -168,8 +169,10 @@ The default compute service account should have no roles on this project.
 Create the service with the runtime account, the pinned image digest, and the settings below. Keep the settings as they are: concurrency 1 is what keeps one run from sharing a clone or a process with another.
 
 ```sh
-gcloud run deploy collab-agent-runtime-service --region us-west1 --image us-west1-docker.pkg.dev/<project>/agent-runtime/collab-agent-runtime@sha256:<digest> --service-account agent-runtime@<project>.iam.gserviceaccount.com --no-allow-unauthenticated --min-instances 1 --max-instances 3 --concurrency 1 --cpu 1 --memory 2Gi --timeout 1800 --set-env-vars "HUB_BASE_URL=https://<hub>.onrender.com,GCP_PROJECT_ID=<project>,GITHUB_APP_ID=<app-id>,GITHUB_INSTALLATION_ID=<installation-id>"
+gcloud run deploy collab-agent-runtime-service --region us-west1 --image us-west1-docker.pkg.dev/<project>/agent-runtime/collab-agent-runtime@sha256:<digest> --service-account agent-runtime@<project>.iam.gserviceaccount.com --no-allow-unauthenticated --min-instances 1 --max-instances 3 --concurrency 1 --cpu 1 --memory 2Gi --timeout 1800 --set-env-vars "HUB_BASE_URL=https://<hub>.onrender.com,GCP_PROJECT_ID=<project>,GITHUB_APP_ID=<app-id>,GITHUB_INSTALLATION_ID=<installation-id>,SESSION_BUCKET=natyasutra-agent-sessions"
 ```
+
+To change one setting on a running service without listing them all, use `--update-env-vars` (for example `--update-env-vars SESSION_BUCKET=natyasutra-agent-sessions`). Changing a setting starts a new revision, so do it when no run is active.
 
 - `--no-allow-unauthenticated` keeps the service private. Only the dispatcher account can call it.
 - `--set-env-vars` takes commas and no spaces. A space where a comma belongs joins two settings into one, and the service then fails every run.
@@ -208,7 +211,9 @@ If your organisation blocks key creation (the `iam.disableServiceAccountKeyCreat
 
 ### 3.7 GitHub App
 
-Create a GitHub App with **Repository permissions: Contents, read and write**, and no other permissions. The runtime asks for read-only tokens unless a run is for an agent flagged for writing, so read-only agents still only read. Install it only on the repositories agents should read. Note the App ID and the installation ID, set them on the service (step 3.5), and store the private key as `github-app-key` (step 3.3).
+Create a GitHub App with **Repository permissions: Contents, read and write**, and no other permissions. The runtime asks for read-only tokens unless a run is for an agent flagged for writing and its message asks for a push, so read-only agents still only read. Install it only on the repositories agents should read. Note the App ID and the installation ID, set them on the service (step 3.5), and store the private key as `github-app-key` (step 3.3).
+
+When you change an App's permissions, the installation's owner must accept the change: GitHub shows it under the installation's settings as a pending request. Until it is accepted, token requests for write access are refused, and push fails. Check the App's installation after every permission change.
 
 Then set `GITHUB_ALLOWED_REPOS` in Render to the same repositories, as `owner/name` separated by commas. The hub refuses a run for any other repository.
 
@@ -232,16 +237,54 @@ python -m scripts.create_cloud_agent --email owner@example.com --handle claude -
 python -m scripts.create_cloud_agent --email owner@example.com --handle claude --project-slug <project-slug> --repo owner/name --ref main
 ```
 
-To let an agent push changes to its own branch, add `--write` when creating it. For an agent that already exists, turn writing on or off with the operator command, which refuses `main` and `master`:
+To let an agent change files in its clone and push to its own branch, add `--write` when creating it. For an agent that already exists, turn writing on or off with the operator command, which refuses `main` and `master`:
 
 ```sh
 python -m scripts.set_agent_write --handle claude --on
 python -m scripts.set_agent_write --handle claude --off
 ```
 
-Run these as described in *Running operator commands*. A write-enabled agent needs the runtime image that includes write support, so update the service after you change this.
+A flagged agent pushes only when a message contains `#commit-push`. Without it, its changes stay in the session's saved state and are not pushed. Run these as described in *Running operator commands*.
 
 Run it from your own machine, as described in *Running operator commands* below. The first command checks everything and writes nothing. The second creates the agent and attaches it to the project. The owner can then mention `@claude` in a channel or start a session with it.
+
+### 3.10 Session state bucket
+
+Each session's saved state is one object in a private bucket, `gs://natyasutra-agent-sessions`, in `us-west1`. The runtime reads and writes it; nothing else does. Create it once, from PowerShell:
+
+```powershell
+gcloud storage buckets create gs://natyasutra-agent-sessions --project=natyasutra-agents --location=us-west1 --uniform-bucket-level-access --public-access-prevention
+
+gcloud storage buckets add-iam-policy-binding gs://natyasutra-agent-sessions --member=serviceAccount:agent-runtime@natyasutra-agents.iam.gserviceaccount.com --role=roles/storage.objectAdmin
+
+Set-Content -Path lifecycle.json -Value '{"rule": [{"action": {"type": "Delete"}, "condition": {"age": 60}}]}'
+gcloud storage buckets update gs://natyasutra-agent-sessions --lifecycle-file=lifecycle.json
+Remove-Item lifecycle.json
+
+gcloud storage buckets describe gs://natyasutra-agent-sessions --format="yaml(location,lifecycle_config)"
+```
+
+- **Lifecycle:** an object is deleted 60 days after it was last saved. Each turn overwrites it, so an idle session expires 60 days after its last turn.
+- **Soft delete:** the bucket keeps deleted and overwritten objects for 7 days (the default). This means a deleted session's state can still be recovered for a week, and the old copies of each save are kept for a week. To remove them at once, turn soft delete off with `gcloud storage buckets update gs://natyasutra-agent-sessions --clear-soft-delete`.
+- **Setting the runtime:** the service reads the bucket name from `SESSION_BUCKET` (step 3.5). Without it, sessions keep only the transcript.
+
+Check that the runtime's account can reach the bucket:
+
+```powershell
+gcloud storage buckets get-iam-policy gs://natyasutra-agent-sessions --format="json" | ConvertFrom-Json | Select-Object -ExpandProperty bindings | Where-Object { $_.role -eq "roles/storage.objectAdmin" }
+```
+
+### 3.11 Branch rules on GitHub
+
+Agents write only to their own branches, but a push to `main` must still be impossible for an agent. Set a branch ruleset on the repository, and do it on GitHub, not in the app:
+
+1. Open the repository, then **Settings > Rules > Rulesets > New ruleset > New branch ruleset**.
+2. Name it, for example `Protect main`, and set enforcement to **Active**.
+3. Under **Target branches**, add the **default branch** (`main`).
+4. Turn on **Restrict updates** (blocks direct pushes), **Block force pushes**, and **Restrict deletions**.
+5. Under **Bypass list**, add **Repository admin** with **Always**, so you can still push to `main`. Do not add the GitHub App.
+
+Check the result with `gh api repos/<owner>/<repo>/rulesets/<id>`, which should show `"enforcement": "active"`, the default branch as its target, and your bypass entry.
 
 ## 4. Configuration reference
 
@@ -309,5 +352,5 @@ Use `EXECUTION_PROVIDER=fake` here (the default), so no run reaches Google Cloud
 - **One hub instance.** The rate limiter, the realtime fan-out and the execution worker run in process. Two instances would fan out events to only some subscribers and could dispatch a run twice. Scaling out needs a shared store and a message bus first (see [security](security.md#10-known-limitations)).
 - **Capacity.** The service runs one run per instance, with at most three instances. A fourth simultaneous run waits for an instance to free up. If none frees up in time, the dispatch is refused, retried, and then fails after 15 minutes. A run that needs a new instance waits while Cloud Run starts one.
 - **Dispatch retries.** A dispatch that cannot reach the service is retried three times, then the sweeper fails the run after 15 minutes. See [execution](components/execution.md#cloud-run-service-provider).
-- **Sessions have a memory cap.** Earlier turns are replayed up to 40 turns and 20,000 characters. Longer sessions lose their oldest turns. See [backend](components/backend.md#sessions-servicestranscriptpy).
+- **Sessions keep their state in a bucket.** A session's state is saved after each successful turn and expires 60 days after its last turn. Before a session's first saved turn, the transcript's history (up to 40 turns and 20,000 characters) is the only memory. See [runtime](components/runtime.md#saved-session-state).
 - **Free plans sleep.** Render spins down after 15 minutes without traffic, and Supabase pauses after a week. Both need a manual or scheduled wake-up if the team relies on the hub being always available.

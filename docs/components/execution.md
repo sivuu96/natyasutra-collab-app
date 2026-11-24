@@ -52,7 +52,7 @@ The exchange (`POST /api/v1/internal/executions/exchange`) refuses, in this orde
 7. The execution name does not match the bound one: `execution_mismatch` (409). Only the exact name is accepted.
 8. The agent's repository is not on the allow-list: `repository_not_allowed` (409). This is checked before the lease is used, so a configuration mistake does not waste the run's only credential.
 
-When every check passes, the lease is marked used and the invocation moves from `queued` to `accepted`. The response includes a runtime token, valid for 15 minutes and bound to the invocation, along with the prompt, the agent's handle, the repository and branch. The exact fields are in [Architecture section 16](../architecture.md#163-exchange-runtime-to-hub).
+When every check passes, the lease is marked used and the invocation moves from `queued` to `accepted`. The response includes a runtime token, valid for 15 minutes and bound to the invocation, along with the prompt, the bare message, the session ID (for a session), the agent's handle, the repository and branch, and whether the agent may write and whether the message asks for a push. The exact fields are in [Architecture section 16](../architecture.md#163-exchange-runtime-to-hub).
 
 ## Cloud Run service provider
 
@@ -99,10 +99,10 @@ The runtime runs as a Cloud Run service with one instance kept running (`min-ins
 | Request timeout | 1800 seconds | Longer than the runtime's 25-minute limit. |
 | Billing | Request-based (default) | CPU is charged while a run is in progress, not between runs. |
 
-Each run gets its own temporary folder, clone and Claude Code process, and deletes them when it ends. Nothing is kept between runs.
+Each run has its own Claude Code process. A channel mention gets a fresh temporary folder, deleted when the run ends. A session's run gets its folder restored from the session's saved state, and the folder is removed when the run ends. The saved state is the only thing that carries over between runs, and it lives in a bucket, not on the instance, so any instance can run any session's next turn. See [Runtime](runtime.md#saved-session-state).
 
-**Continuity between messages.** A follow-up message gets the session's earlier turns in its prompt (see [Backend](backend.md#sessions-servicestranscriptpy)), not the Claude Code conversation. Resuming the Claude Code conversation on the same instance is deferred: it needs Cloud Run session affinity so that follow-ups reach the instance holding the conversation. See [Implementation plan](../../IMPLEMENTATION_PLAN.md#deferred).
+**Continuity between messages.** A session's next turn restores its saved conversation and resumes it, whichever instance runs it. No affinity is needed: the instance is only a cache, and a restore brings everything back.
 
 ## Tests
 
-`tests/test_execution_outbox.py`, `test_run_lease.py`, `test_sweeper.py`, `test_cloud_execution.py`, `test_service_execution.py`, `test_repo_access.py`, and `test_run_events.py` cover the outbox states and retries, lease checks in order, exact execution-name matching, the repository allow-list, the sweeper's rules, the dispatch request and its retries, and the settings checks. The runtime's `test_service.py` covers the service's requests.
+`tests/test_execution_outbox.py`, `test_run_lease.py`, `test_sweeper.py`, `test_cloud_execution.py`, `test_service_execution.py`, `test_repo_access.py`, `test_run_events.py`, and `test_session_workspace.py` cover the outbox states and retries, lease checks in order, exact execution-name matching, the repository allow-list, the sweeper's rules, the dispatch request and its retries, and the settings checks. The runtime's `test_service.py` covers the service's requests.
