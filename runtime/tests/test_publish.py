@@ -31,7 +31,7 @@ def test_the_write_token_is_a_contents_write_token_for_one_repository() -> None:
         repo_full_name="owner/name",
         write=True,
     )
-    assert seen["body"] == {"repositories": ["name"], "permissions": {"contents": "write"}}
+    assert seen["body"] == {"repositories": ["name"], "permissions": {"contents": "write", "workflows": "write"}}
 
 
 def test_a_write_run_may_edit_its_folder_but_not_git_and_a_read_run_may_not_edit(tmp_path) -> None:

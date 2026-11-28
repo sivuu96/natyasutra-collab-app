@@ -2,6 +2,7 @@
 
 import io
 import os
+import subprocess
 import tarfile
 
 import pytest
@@ -114,3 +115,22 @@ def test_rebuildable_folders_are_left_out_of_the_archive(tmp_path) -> None:
     assert "repo/src/main.py" in names
     assert "repo/docs/plan.md" in names
     assert not [n for n in names if "node_modules" in n or ".venv" in n or "__pycache__" in n]
+
+
+def test_tracked_files_in_a_rebuildable_folder_are_kept_and_untracked_ones_are_not(tmp_path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.invalid"], check=True)
+    os.makedirs(repo / "node_modules" / "pkg")
+    (repo / "node_modules" / "pkg" / "tracked.js").write_text("kept\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-f", "node_modules/pkg/tracked.js"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "tracked"], check=True)
+    (repo / "node_modules" / "pkg" / "scratch.js").write_text("not tracked\n", encoding="utf-8")
+
+    restored = tmp_path / "restored"
+    unpack(pack(str(tmp_path)), str(restored))
+
+    assert (restored / "repo" / "node_modules" / "pkg" / "tracked.js").exists()
+    assert not (restored / "repo" / "node_modules" / "pkg" / "scratch.js").exists()

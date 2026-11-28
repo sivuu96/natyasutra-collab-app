@@ -46,6 +46,14 @@ def make_app_jwt(app_id: str, private_key_pem: str, now: int) -> str:
     return jwt.encode({"iat": now - 60, "exp": now + 540, "iss": app_id}, private_key_pem, algorithm="RS256")
 
 
+def _permissions(write: bool) -> dict[str, str]:
+    """A read token reads contents. A write token also writes contents, and workflow files, which GitHub guards
+    with a separate permission. The App must have Workflows granted and accepted for that part to be granted."""
+    if not write:
+        return {"contents": "read"}
+    return {"contents": "write", "workflows": "write"}
+
+
 def installation_token(
     http: httpx.Client,
     *,
@@ -66,7 +74,7 @@ def installation_token(
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         },
-        json={"repositories": [repo_name], "permissions": {"contents": "write" if write else "read"}},
+        json={"repositories": [repo_name], "permissions": _permissions(write)},
     )
     if response.status_code != 201:
         raise GitHubError("github_token_refused", f"HTTP {response.status_code}")

@@ -10,6 +10,7 @@ configuration file. Links and any other path are refused, so an archive cannot w
 import io
 import os
 import re
+import subprocess
 import tarfile
 from typing import Protocol
 
@@ -66,13 +67,40 @@ class GcsSessionStore:
 EXCLUDED_DIRS = frozenset({"node_modules", ".venv", "venv", "__pycache__", ".next", ".cache", ".gradle"})
 
 
-def _skip(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
-    """Leave out links, which could point outside the repository, and the rebuildable folders above."""
-    if member.issym() or member.islnk():
-        return None
-    if EXCLUDED_DIRS.intersection(member.name.split("/")):
-        return None
-    return member
+def _tracked_files(repo: str) -> set[str]:
+    """The files git tracks in the repository, as paths relative to it. Empty when the folder is not a repository."""
+    if not os.path.isdir(os.path.join(repo, ".git")):
+        return set()
+    listed = subprocess.run(
+        ["git", "-C", repo, "ls-files", "-z"], capture_output=True, text=True, check=False, timeout=60
+    )
+    if listed.returncode != 0:
+        return set()
+    return {name for name in listed.stdout.split("\0") if name}
+
+
+def _skipper(tracked: set[str]):  # type: ignore[no-untyped-def]
+    """A tar filter. It leaves out links, which could point outside the repository, and the rebuildable folders,
+    except files git tracks: those are part of the repository, and dropping them would look like deletions."""
+
+    # Folders that lead to a tracked file. Tar does not visit the contents of a folder it skips, so these are kept.
+    tracked_folders = {"/".join(parts[:i]) for name in tracked for parts in [name.split("/")] for i in range(1, len(parts))}
+
+    def skip(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
+        if member.issym() or member.islnk():
+            return None
+        relative = member.name[len(REPO) + 1 :] if member.name.startswith(f"{REPO}/") else member.name
+        if member.isdir():
+            if relative in tracked_folders or not EXCLUDED_DIRS.intersection(member.name.split("/")):
+                return member
+            return None
+        if relative in tracked:
+            return member
+        if EXCLUDED_DIRS.intersection(member.name.split("/")):
+            return None
+        return member
+
+    return skip
 
 
 def pack(workdir: str) -> bytes:
@@ -81,13 +109,13 @@ def pack(workdir: str) -> bytes:
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         repo = os.path.join(workdir, REPO)
         if os.path.isdir(repo):
-            archive.add(repo, arcname=REPO, filter=_skip)
+            archive.add(repo, arcname=REPO, filter=_skipper(_tracked_files(repo)))
         projects = os.path.join(workdir, CLI_PROJECTS)
         if os.path.isdir(projects):
-            archive.add(projects, arcname=CLI_PROJECTS, filter=_skip)
+            archive.add(projects, arcname=CLI_PROJECTS, filter=_skipper(set()))
         config = os.path.join(workdir, CLI_CONFIG)
         if os.path.isfile(config):
-            archive.add(config, arcname=CLI_CONFIG, filter=_skip)
+            archive.add(config, arcname=CLI_CONFIG, filter=_skipper(set()))
     data = buffer.getvalue()
     if len(data) > MAX_ARCHIVE_BYTES:
         raise ArchiveError("session_too_large")
