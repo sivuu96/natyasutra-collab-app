@@ -35,6 +35,8 @@ export function SessionsView() {
   const [requests, setRequests] = useState<Invocation[]>([]);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [streaming, setStreaming] = useState<StreamingText>({});
+  // The runtime's latest progress step for the running turn, shown in the status line.
+  const [stage, setStage] = useState("");
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({ agentId: "", title: "", visibility: "private" as "private" | "project" });
@@ -66,6 +68,11 @@ export function SessionsView() {
       api<Workspace | null>(`/projects/${project.id}/sessions/${selectedId}/workspace`).catch(() => null),
     ]);
     setMessages(transcript);
+    // A reply's live text is removed once the saved reply is on screen, so the two never disappear together.
+    const saved = transcript.flatMap((m) => (m.role === "agent" && m.invocation_id ? [m.invocation_id] : []));
+    if (saved.length > 0) {
+      setStreaming((current) => saved.reduce((next, id) => clearInvocation(next, id), current));
+    }
     setRequests(invocations.filter((i) => i.session_id === selectedId));
     setWorkspace(folder);
   }, [project.id, selectedId]);
@@ -88,10 +95,11 @@ export function SessionsView() {
     return subscribe((event: RealtimeEnvelope) => {
       const type = event.event_type;
       if (type.startsWith("session.") && type !== "session.message.created") void loadSessions();
-      if (type === "session.message.created") {
-        void loadSelected();
-        const invocationId = (event.payload as { invocation_id?: string }).invocation_id;
-        if (invocationId) setStreaming((s) => clearInvocation(s, invocationId));
+      // The live text is removed only when the saved reply is in the transcript (see loadSelected), so it never vanishes.
+      if (type === "session.message.created") void loadSelected();
+      if (type === "agent.invocation.progress" && (event.session_id as string | null) === selectedId) {
+        const stage = (event.payload as { stage?: string }).stage;
+        if (stage) setStage(stage);
       }
       if (type === "agent.output.delta" && selectedId) {
         const delta = deltaForSession(
@@ -120,6 +128,7 @@ export function SessionsView() {
   const lastKeyRef = useRef<string | null>(null);
   useEffect(() => {
     lastKeyRef.current = null;
+    setStage("");
   }, [selectedId]);
   useEffect(() => {
     const container = transcriptRef.current;
@@ -159,6 +168,7 @@ export function SessionsView() {
   async function submitTurn(body: string): Promise<boolean> {
     if (!selected || !body.trim()) return false;
     setError(null);
+    setStage("");
     try {
       await api<SessionTurn>(`/projects/${project.id}/sessions/${selected.id}/turns`, {
         method: "POST",
@@ -434,7 +444,7 @@ export function SessionsView() {
             {busy && latestTurn && (
               <div role="status" className="flex items-center justify-between text-xs text-stone-600">
                 <span>
-                  {STATUS_LABEL[latestTurn.status] ?? latestTurn.status}
+                  {stage || STATUS_LABEL[latestTurn.status] || latestTurn.status}
                   <span className="ml-1 animate-pulse">…</span>
                 </span>
                 {canCancelInvocation({ userId: user?.id ?? "", role }, latestTurn.requested_by_user_id, "") && (
