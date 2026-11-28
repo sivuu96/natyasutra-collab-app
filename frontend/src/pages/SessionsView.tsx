@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type UIEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useAuth } from "../auth/AuthContext";
 import { api } from "../api/client";
 import type { RealtimeEnvelope } from "../api/realtime";
@@ -12,6 +12,13 @@ import { RunFiles } from "../components/RunFiles";
 import { WorkspaceTree } from "../components/WorkspaceTree";
 
 const MAX_MESSAGE_CHARS = 10000;
+
+// Scrolls the container so the target sits at its top, with a little space above it.
+function scrollToTop(container: HTMLElement, target: Element | null) {
+  if (!target) return;
+  const offset = target.getBoundingClientRect().top - container.getBoundingClientRect().top;
+  container.scrollTop += offset - 8;
+}
 const STATUS_LABEL: Record<string, string> = {
   queued: "Waiting to start",
   accepted: "Waiting to start",
@@ -32,7 +39,6 @@ export function SessionsView() {
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({ agentId: "", title: "", visibility: "private" as "private" | "project" });
   const transcriptRef = useRef<HTMLDivElement>(null);
-  const [pinnedToBottom, setPinnedToBottom] = useState(true);
   // The working folder is beside the conversation only on very wide screens. Elsewhere the chat keeps the width.
   const [folderOpen, setFolderOpen] = useState(
     () => typeof window !== "undefined" && window.matchMedia("(min-width: 1536px)").matches,
@@ -98,21 +104,6 @@ export function SessionsView() {
     });
   }, [subscribe, loadSessions, loadSelected, selectedId]);
 
-  // Keep the newest message in view, unless the reader has scrolled up to read older ones.
-  useEffect(() => {
-    const el = transcriptRef.current;
-    if (el && pinnedToBottom) el.scrollTop = el.scrollHeight;
-  }, [messages, streaming, pinnedToBottom]);
-
-  useEffect(() => {
-    setPinnedToBottom(true);
-  }, [selectedId]);
-
-  function onTranscriptScroll(event: UIEvent<HTMLDivElement>) {
-    const el = event.currentTarget;
-    setPinnedToBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
-  }
-
   // Requests are already filtered to this session; the newest one is the current turn.
   const latestTurn = requests[0];
   const busy = latestTurn ? isActive(latestTurn.status) : false;
@@ -122,6 +113,31 @@ export function SessionsView() {
   const endedWithoutReply = new Map(
     requests.filter((r) => r.status === "failed" || r.status === "cancelled").map((r) => [r.id, r]),
   );
+
+  // Where the reader lands when the conversation changes. A new reply starts at its top, so it can be read from the
+  // beginning; a reply still being written keeps its top in view as it grows. Your own message, and the first view of a
+  // session, go to the bottom.
+  const lastKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    lastKeyRef.current = null;
+  }, [selectedId]);
+  useEffect(() => {
+    const container = transcriptRef.current;
+    if (!container) return;
+    const streamId = streamingForSession[0]?.[0] ?? null;
+    const newest = messages[messages.length - 1];
+    const key = streamId ? `stream:${streamId}` : newest ? `message:${newest.id}` : null;
+    if (key === null || key === lastKeyRef.current) return;
+    const previous = lastKeyRef.current;
+    lastKeyRef.current = key;
+    if (previous !== null && streamId) {
+      scrollToTop(container, container.querySelector(`[data-stream-id="${streamId}"]`));
+    } else if (previous !== null && newest?.role === "agent") {
+      scrollToTop(container, container.querySelector(`[data-message-id="${newest.id}"]`));
+    } else {
+      container.scrollTop = container.scrollHeight;
+    }
+  }, [messages, streamingForSession, selectedId]);
 
   async function create(event: FormEvent) {
     event.preventDefault();
@@ -340,7 +356,6 @@ export function SessionsView() {
 
             <div
               ref={transcriptRef}
-              onScroll={onTranscriptScroll}
               className="flex-1 space-y-4 overflow-y-auto rounded-lg bg-stone-50 p-4"
               style={{ maxHeight: "65vh" }}
             >
@@ -355,7 +370,7 @@ export function SessionsView() {
                 const label = isAgent ? `@${m.agent_handle ?? "agent"}` : mine ? "You" : (m.author_display_name ?? "Member");
                 const failed = m.invocation_id ? endedWithoutReply.get(m.invocation_id) : undefined;
                 return (
-                  <div key={m.id}>
+                  <div key={m.id} data-message-id={m.id}>
                     <div className={mine ? "flex flex-col items-end" : "flex flex-col items-start"}>
                       <p className="mb-1 text-xs text-stone-500">
                         {label} · {formatTime(m.created_at)}
@@ -404,7 +419,7 @@ export function SessionsView() {
               })}
 
               {streamingForSession.map(([id, text]) => (
-                <div key={id} className="flex flex-col items-start">
+                <div key={id} data-stream-id={id} className="flex flex-col items-start">
                   <p className="mb-1 text-xs text-stone-500" aria-live="polite">
                     @{selected.agent_handle} · writing
                     <span className="ml-1 animate-pulse">…</span>
