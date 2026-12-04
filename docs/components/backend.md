@@ -78,7 +78,7 @@ All routes are under `/api/v1`. Project routes check membership on every request
 | Tasks and decisions | `GET/POST /projects/{id}/tasks`, `GET/PATCH /projects/{id}/tasks/{task}`, `GET/POST /projects/{id}/decisions`, `GET/PATCH /projects/{id}/decisions/{decision}`, `GET /projects/{id}/decisions/{decision}/revisions` |
 | Activity, audit, search | `GET /projects/{id}/activity`, `GET /projects/{id}/audit`, `GET /projects/{id}/search` |
 | Agents and runs | `GET /me/agents`, `GET/POST /projects/{id}/agents`, `GET /projects/{id}/invocations`, `POST /projects/{id}/invocations/{invocation}/cancel`, `GET /projects/{id}/invocations/{invocation}/files/{file}` |
-| Sessions | `GET/POST /projects/{id}/sessions`, `GET /projects/{id}/sessions/{session}`, `GET .../messages`, `GET .../workspace` (the latest working folder summary, or `null`), `POST .../turns`, `POST .../visibility`, `POST .../close`, `DELETE /projects/{id}/sessions/{session}` |
+| Sessions | `GET/POST /projects/{id}/sessions`, `GET /projects/{id}/sessions/{session}`, `GET .../messages`, `GET /agent-models` (the models a turn can use, and the default), `GET .../workspace` (the latest working folder summary, or `null`), `POST .../turns` (body and an optional `model`; one not on the list is refused with `422`), `POST .../visibility`, `POST .../close`, `DELETE /projects/{id}/sessions/{session}` |
 | Live updates | `WS /api/v1/ws/projects/{id}?since=<sequence>` |
 | Runtime (internal) | `POST /api/v1/internal/executions/exchange`, `POST /api/v1/internal/executions/events` |
 | Operations | `GET /health`, `GET /ready` |

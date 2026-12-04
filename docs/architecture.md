@@ -573,6 +573,7 @@ Content-Type: application/json
 | `output` | `text`: a complete piece of the agent's text | 20,000 characters, redacted |
 | `file` | `name`, `content` | Name: letters, digits, dots, dashes and underscores, starting with a letter or digit, up to 120 characters. Content: up to 100,000 characters |
 | `workspace` | `file_count`, `total_bytes`, `files`, `changes`, `diff`, `diff_truncated` | Session turns only. Up to 2,000 files, 500 changes and 100,000 characters of diff. Each change is `added`, `changed` or `removed`. Ignored for channel runs. |
+| `model` | `text`: the model the CLI started with | Up to 60 characters of letters, digits, dots, dashes and brackets; anything else is ignored. Sent once, after the CLI starts. It replaces the run's requested model. |
 | `message` | `text`: the reply | 20,000 characters. A longer reply is shortened with a note. |
 | `completed` | none | |
 | `failed` | `code`, `message` | Code up to 60 characters, message up to 500 |

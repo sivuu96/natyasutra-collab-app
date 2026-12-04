@@ -146,6 +146,7 @@ Each event goes to `POST /api/v1/internal/executions/events` with the runtime to
 | `output` | `text` | Streams text to the viewers. Not stored. Long text is sent in pieces of at most 20,000 characters. |
 | `file` | `name`, `content` | Keeps a text file the agent returned, up to five per run. Sent before the reply. Not shown as a message. |
 | `workspace` | `file_count`, `total_bytes`, `files`, `changes`, `diff`, `diff_truncated` | Stores the working folder summary for a session turn. Not shown as a message. Ignored for channel runs. |
+| `model` | `text` | The model the CLI started with, read from its first output line. The hub stores it with the run, so the reply's label shows what ran. A failure to send it never fails the turn. |
 | `message` | `text` | Saves the reply: a channel message, or a session transcript entry. A reply longer than 20,000 characters is shortened, with a note. |
 | `completed` | | Marks the run completed. |
 | `failed` | `code`, `message` | Marks the run failed, with the code and message shown to the user. |
