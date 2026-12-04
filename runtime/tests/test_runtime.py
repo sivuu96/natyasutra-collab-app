@@ -389,3 +389,14 @@ def test_a_hub_validation_error_names_the_fields_but_not_the_values() -> None:
     )
     assert _detail(response) == "invalid:text(string_too_long)"
     assert "secret" not in _detail(response)
+
+
+def test_a_turn_uses_the_model_the_hub_named_and_falls_back_to_the_default() -> None:
+    from collab_runtime.main import _model_for
+
+    config = _config("claude")
+    assert _model_for({"model": "claude-opus-5-5"}, config) == "claude-opus-5-5"
+    assert _model_for({}, config) == config.claude_model
+    assert _model_for({"model": None}, config) == config.claude_model
+    assert _model_for({"model": "--dangerously-skip-permissions"}, config) == config.claude_model
+    assert _model_for({"model": 5}, config) == config.claude_model

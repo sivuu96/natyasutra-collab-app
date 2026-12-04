@@ -6,6 +6,7 @@ Flow: exchange the run lease -> read the API key from Secret Manager -> run the 
 
 import logging
 import os
+import re
 import shlex
 import shutil
 import tempfile
@@ -176,6 +177,18 @@ def run(
         heartbeat.stop()
 
 
+MODEL_NAME = re.compile(r"^claude-[a-z0-9][a-z0-9.\-]{1,60}$")
+
+
+def _model_for(context: dict[str, Any], config: Config) -> str:
+    """The model this turn asked for. The hub checks it against its list; here only its shape is checked again.
+    A turn that names none, or an odd value, uses the service's default."""
+    chosen = context.get("model")
+    if isinstance(chosen, str) and MODEL_NAME.match(chosen):
+        return chosen
+    return config.claude_model
+
+
 def _send_workspace(sequencer: Sequencer, folder: str, before: workspace.Scan) -> None:
     """Send the folder's summary for this turn. It is for display only: if it cannot be built or stored, the turn still completes."""
     try:
@@ -317,7 +330,7 @@ def _report_run(
                 prompt = base_prompt
             command = build_claude_args(
                 shlex.split(config.claude_binary),
-                model=config.claude_model,
+                model=_model_for(context, config),
                 prompt=INSTRUCTIONS
                 + "\n\n"
                 + (write_instructions(ref, push_allowed=push_allowed, push_requested=push_requested) + "\n\n" if can_write else "")

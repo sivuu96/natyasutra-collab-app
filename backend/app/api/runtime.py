@@ -30,6 +30,7 @@ class ExchangeOut(BaseModel):
     push_requested: bool = False
     message: str = ""
     session_id: str | None = None
+    model: str | None = None
 
 
 def _bearer(authorization: str | None) -> str:
@@ -72,6 +73,7 @@ def exchange(
         push_requested=context.push_requested,
         message=context.message,
         session_id=context.session_id,
+        model=context.model,
     )
 
 

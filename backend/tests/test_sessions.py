@@ -206,3 +206,87 @@ def test_a_project_owner_cannot_see_or_send_in_someone_elses_private_session(wor
 
     assert world["owner"].get(f"{API}/projects/{world['pid']}/sessions/{session['id']}").status_code == 404
     assert send_turn(world["owner"], world, session["id"], "Hello?").status_code == 404
+
+
+def test_a_turn_uses_the_default_model_unless_one_is_chosen(world: dict[str, Any]) -> None:
+    session = open_session(world)
+
+    response = send_turn(world["owner"], world, session["id"], "no model chosen")
+
+    assert response.status_code == 201, response.text
+    with world["app"].state.session_factory() as db:
+        invocation = db.get(AgentInvocation, uuid.UUID(response.json()["invocation_id"]))
+        assert invocation is not None
+        assert invocation.model == "claude-haiku-5-5"
+
+
+def test_each_turn_can_choose_its_own_model_even_in_an_older_session(world: dict[str, Any]) -> None:
+    session = open_session(world)
+    first = send_turn(world["owner"], world, session["id"], "first")
+    with world["app"].state.session_factory() as db:
+        done = db.get(AgentInvocation, uuid.UUID(first.json()["invocation_id"]))
+        assert done is not None
+        done.status = InvocationStatus.COMPLETED.value
+        done.model = None  # a turn from before models could be chosen
+        db.commit()
+
+    second = world["owner"].post(
+        f"{API}/projects/{world['pid']}/sessions/{session['id']}/turns",
+        json={"body": "second", "model": "claude-opus-5-5"},
+        headers=csrf_headers(world["owner"]),
+    )
+
+    assert second.status_code == 201, second.text
+    with world["app"].state.session_factory() as db:
+        invocation = db.get(AgentInvocation, uuid.UUID(second.json()["invocation_id"]))
+        assert invocation is not None
+        assert invocation.model == "claude-opus-5-5"
+
+
+def test_a_model_that_is_not_on_the_list_is_refused(world: dict[str, Any]) -> None:
+    session = open_session(world)
+
+    response = world["owner"].post(
+        f"{API}/projects/{world['pid']}/sessions/{session['id']}/turns",
+        json={"body": "hi", "model": "gpt-4"},
+        headers=csrf_headers(world["owner"]),
+    )
+
+    assert response.status_code == 422
+    assert world["owner"].get(f"{API}/projects/{world['pid']}/sessions/{session['id']}/messages").json() == []
+
+
+def test_the_model_list_names_the_default(world: dict[str, Any]) -> None:
+    listed = world["owner"].get(f"{API}/agent-models")
+
+    assert listed.status_code == 200
+    ids = [item["id"] for item in listed.json()]
+    assert ids == ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"]
+    assert [item["id"] for item in listed.json() if item["is_default"]] == ["claude-haiku-5-5"]
+
+
+def test_a_saved_reply_shows_the_model_that_wrote_it(world: dict[str, Any]) -> None:
+    from app.models.sessions import AgentSessionMessage
+
+    session = open_session(world)
+    sent = send_turn(world["owner"], world, session["id"], "Which model?")
+    invocation_id = uuid.UUID(sent.json()["invocation_id"])
+    with world["app"].state.session_factory() as db:
+        invocation = db.get(AgentInvocation, invocation_id)
+        assert invocation is not None
+        invocation.model = "claude-sonnet-5-5"
+        db.add(
+            AgentSessionMessage(
+                session_id=uuid.UUID(session["id"]),
+                project_id=uuid.UUID(world["pid"]),
+                role="agent",
+                agent_id=invocation.agent_id,
+                invocation_id=invocation_id,
+                body="An answer.",
+            )
+        )
+        db.commit()
+
+    messages = world["owner"].get(f"{API}/projects/{world['pid']}/sessions/{session['id']}/messages").json()
+
+    assert [(m["role"], m["model"]) for m in messages] == [("user", None), ("agent", "Sonnet 5.5")]

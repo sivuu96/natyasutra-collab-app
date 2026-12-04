@@ -43,11 +43,11 @@ The service gets these from its environment. The hub sends the per-run values in
 | `HUB_BASE_URL` | service | Where to exchange the lease and send events. Required. |
 | `PORT` | Cloud Run | The port to listen on. Default `8080`. |
 | `GCP_PROJECT_ID` | service | Project for Secret Manager. Default `natyasutra-agents`. |
-| `ANTHROPIC_SECRET_NAME` | service | Default `anthropic-api-key`. |
+| `ANTHROPIC_SECRET_NAME` | service | The secret holding the credential. Default `anthropic-api-key`. It may hold an API key or a subscription OAuth token (see below). |
 | `GITHUB_KEY_SECRET_NAME` | service | Default `github-app-key`. |
 | `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID` | service | Identify the GitHub App and its installation. |
 | `SESSION_BUCKET` | service | The Cloud Storage bucket that keeps each session's saved state, `natyasutra-agent-sessions`. Unset means sessions keep only the transcript, as before saved state existed. |
-| `CLAUDE_MODEL` | service | Default `claude-haiku-5-5`. |
+| `CLAUDE_MODEL` | service | The model used when a turn names none. Default `claude-haiku-5-5`. A session turn names its own model (see below). |
 | `CLAUDE_BINARY` | image | Default `claude`. |
 | `RUN_TIMEOUT_SECONDS` | service | Default `1500` (25 minutes). |
 | `HEARTBEAT_SECONDS` | service | Default `30`. |
@@ -201,3 +201,21 @@ python -m pytest -q
 ```
 
 The tests use a fake hub and a fake Claude Code binary, and a stand-in upstream for the proxy. They cover the exchange, event ordering and the duplicate answer, redaction, cancellation, timeouts, missing secrets, the command line and tool rules passed to Claude Code, the proxy (key added, placeholder dropped, `/v1/` only, no key in replies), the reply files and their limits, the saved state (round trip, refused paths and links, rebuildable folders left out), the working folder summary (file list, changes, diff and its limit, git-ignored files), the write token's scope, and the HTTP service's requests. The saved state was also checked end to end with the real CLI and a stub model, across separate containers, and against the real bucket.
+
+## Choosing the model and the credential
+
+**Model.** Each session turn carries the model chosen in the session screen. The hub checks it against its list
+(`backend/app/services/model_choice.py`: Haiku 5.5, Sonnet 5.5, Opus 5.5, Fable 5.2) and returns it in the lease exchange. The runtime
+passes it to the CLI as `--model`. A turn that names none, or an unusual value, uses `CLAUDE_MODEL`. A resumed session may change model on any
+turn. The model that wrote a reply is stored with the run and shown on the reply.
+
+**Credential.** The secret named by `ANTHROPIC_SECRET_NAME` holds either an API key or an OAuth token from `claude setup-token`.
+The runtime decides by the value's prefix (`sk-ant-oat` is an OAuth token). The credential stays in the runtime process either way:
+
+| Credential | The CLI's environment | What the proxy sends upstream |
+|---|---|---|
+| API key | `ANTHROPIC_API_KEY=held-by-runtime` | `x-api-key: <key>` |
+| OAuth token | `CLAUDE_CODE_OAUTH_TOKEN=held-by-runtime` | `authorization: Bearer <token>`, and `oauth-2025-04-20` added to `anthropic-beta` if missing |
+
+Only one placeholder is set, because the CLI prefers an API key when both exist. Anthropic's terms limit subscription OAuth to ordinary
+individual use of the account holder; see the note in [security.md](../security.md).

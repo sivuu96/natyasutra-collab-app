@@ -18,7 +18,7 @@ Source: `backend/`. Entry point: `app.main:create_app`, a factory, so tests and 
 | `app/services/` | Business logic the routers call (below). |
 | `app/services/providers/` | Execution providers: the in-process fake and the Cloud Run service provider. |
 | `app/realtime/hub.py` | In-process fan-out of saved and live events to WebSocket subscribers. |
-| `migrations/` | Alembic migrations. The chain runs from `b38873a6b2ce` to the head `a1b2c3d4e5f6`. |
+| `migrations/` | Alembic migrations. The chain runs from `b38873a6b2ce` to the head `c2d3e4f5a6b7`. |
 | `scripts/` | Operator commands (below). |
 | `tests/` | pytest suite. Runs on SQLite; PostgreSQL integration tests run when `TEST_DATABASE_URL` is set. |
 

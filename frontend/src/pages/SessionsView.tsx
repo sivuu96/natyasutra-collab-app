@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { useAuth } from "../auth/AuthContext";
 import { api } from "../api/client";
 import type { RealtimeEnvelope } from "../api/realtime";
-import type { AgentSession, Invocation, ProjectAgent, SessionMessage, SessionTurn, Workspace } from "../api/types";
+import type { AgentSession, Invocation, ModelOption, ProjectAgent, SessionMessage, SessionTurn, Workspace } from "../api/types";
 import { Button, Card, EmptyState, ErrorText, formatTime, Input, Label, Select, TextArea, errorMessage } from "../components/ui";
 import { canCancelInvocation, isActive } from "../agents/permissions";
 import { appendDelta, clearInvocation, deltaForSession, type StreamingText } from "../sessions/streaming";
@@ -12,6 +12,7 @@ import { RunFiles } from "../components/RunFiles";
 import { WorkspaceTree } from "../components/WorkspaceTree";
 
 const MAX_MESSAGE_CHARS = 10000;
+const MODEL_KEY = "session-model";
 
 // Scrolls the container so the target sits at its top, with a little space above it.
 function scrollToTop(container: HTMLElement, target: Element | null) {
@@ -38,6 +39,9 @@ export function SessionsView() {
   // The runtime's latest progress step for the running turn, shown in the status line.
   const [stage, setStage] = useState("");
   const [draft, setDraft] = useState("");
+  // The models a turn can use, and the one chosen for the next message. The choice is remembered on this device.
+  const [models, setModels] = useState<ModelOption[]>([]);
+  const [model, setModel] = useState(() => (typeof window === "undefined" ? "" : (window.localStorage.getItem(MODEL_KEY) ?? "")));
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({ agentId: "", title: "", visibility: "private" as "private" | "project" });
   const transcriptRef = useRef<HTMLDivElement>(null);
@@ -76,6 +80,15 @@ export function SessionsView() {
     setRequests(invocations.filter((i) => i.session_id === selectedId));
     setWorkspace(folder);
   }, [project.id, selectedId]);
+
+  useEffect(() => {
+    api<ModelOption[]>("/agent-models")
+      .then((list) => {
+        setModels(list);
+        setModel((current) => (list.some((m) => m.id === current) ? current : (list.find((m) => m.is_default)?.id ?? list[0]?.id ?? "")));
+      })
+      .catch(() => setModels([]));
+  }, []);
 
   useEffect(() => {
     loadSessions().catch((err: unknown) => setError(errorMessage(err)));
@@ -172,7 +185,7 @@ export function SessionsView() {
     try {
       await api<SessionTurn>(`/projects/${project.id}/sessions/${selected.id}/turns`, {
         method: "POST",
-        json: { body: body.trim() },
+        json: { body: body.trim(), ...(model ? { model } : {}) },
       });
       await loadSelected();
       return true;
@@ -384,6 +397,7 @@ export function SessionsView() {
                     <div className={mine ? "flex flex-col items-end" : "flex flex-col items-start"}>
                       <p className="mb-1 text-xs text-stone-500">
                         {label} · {formatTime(m.created_at)}
+                        {isAgent && m.model ? ` · ${m.model}` : ""}
                       </p>
                       <div
                         className={
@@ -470,8 +484,27 @@ export function SessionsView() {
                   onKeyDown={onComposerKey}
                   disabled={busy}
                 />
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-stone-500">
+                <div className="flex items-center justify-between gap-3">
+                  {models.length > 0 && (
+                    <label className="flex items-center gap-2 text-xs text-stone-600">
+                      Model
+                      <Select
+                        aria-label="Model for the next message"
+                        value={model}
+                        onChange={(e) => {
+                          setModel(e.target.value);
+                          window.localStorage.setItem(MODEL_KEY, e.target.value);
+                        }}
+                      >
+                        {models.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </Select>
+                    </label>
+                  )}
+                  <span className="flex-1 text-xs text-stone-500">
                     {busy ? "Wait for the reply before sending another message." : `${draft.length}/${MAX_MESSAGE_CHARS}`}
                   </span>
                   <Button type="submit" disabled={!canSend || !draft.trim()}>

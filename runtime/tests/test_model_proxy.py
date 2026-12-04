@@ -119,3 +119,58 @@ def test_the_proxy_stops_when_the_run_ends(upstream: Upstream) -> None:
         url = proxy.url
     with pytest.raises(httpx.TransportError):  # refused, or timed out on some platforms
         httpx.post(f"{url}/v1/messages", json={}, timeout=2)
+
+
+OAUTH_TOKEN = "sk-ant-oat01-SUBSCRIPTIONTOKEN-12345678"
+
+
+def test_a_subscription_token_is_sent_as_a_bearer_token_with_the_oauth_capability(upstream: Upstream) -> None:
+    with ModelProxy(OAUTH_TOKEN, upstream=upstream.url) as proxy:
+        assert proxy.oauth
+        httpx.post(
+            f"{proxy.url}/v1/messages",
+            json={"stream": True},
+            headers={
+                "authorization": "Bearer held-by-runtime",
+                "x-api-key": "held-by-runtime",
+                "anthropic-beta": "claude-code-20250219,interleaved-thinking-2025-05-14",
+            },
+        )
+
+    sent = {name.lower(): value for name, value in upstream.seen[0]["headers"].items()}
+    assert sent["authorization"] == f"Bearer {OAUTH_TOKEN}"
+    assert "x-api-key" not in sent
+    assert sent["anthropic-beta"].split(",") == [
+        "claude-code-20250219",
+        "interleaved-thinking-2025-05-14",
+        "oauth-2025-04-20",
+    ]
+
+
+def test_the_oauth_capability_is_not_listed_twice(upstream: Upstream) -> None:
+    with ModelProxy(OAUTH_TOKEN, upstream=upstream.url) as proxy:
+        httpx.post(f"{proxy.url}/v1/messages", json={}, headers={"anthropic-beta": "oauth-2025-04-20"})
+
+    sent = {name.lower(): value for name, value in upstream.seen[0]["headers"].items()}
+    assert sent["anthropic-beta"] == "oauth-2025-04-20"
+
+
+def test_an_api_key_is_not_treated_as_a_subscription_token(upstream: Upstream) -> None:
+    with ModelProxy(KEY, upstream=upstream.url) as proxy:
+        assert not proxy.oauth
+        httpx.post(f"{proxy.url}/v1/messages", json={}, headers={"anthropic-beta": "claude-code-20250219"})
+
+    sent = {name.lower(): value for name, value in upstream.seen[0]["headers"].items()}
+    assert sent["x-api-key"] == KEY
+    assert "authorization" not in sent
+    assert sent["anthropic-beta"] == "claude-code-20250219"
+
+
+def test_the_cli_gets_a_placeholder_for_whichever_sign_in_is_used() -> None:
+    from collab_runtime.harness import child_env
+
+    key_env = child_env("/home", "http://127.0.0.1:1")
+    oauth_env = child_env("/home", "http://127.0.0.1:1", oauth=True)
+
+    assert key_env["ANTHROPIC_API_KEY"] == "held-by-runtime" and "CLAUDE_CODE_OAUTH_TOKEN" not in key_env
+    assert oauth_env["CLAUDE_CODE_OAUTH_TOKEN"] == "held-by-runtime" and "ANTHROPIC_API_KEY" not in oauth_env

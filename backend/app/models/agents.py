@@ -90,6 +90,8 @@ class AgentInvocation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     status: Mapped[str] = mapped_column(String(24), nullable=False, default=InvocationStatus.QUEUED.value, index=True)
     prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    # The model a session turn asked for. Null: not chosen (older turns, channel runs), so the runtime default applies.
+    model: Mapped[str | None] = mapped_column(String(60), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
     error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
     completed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

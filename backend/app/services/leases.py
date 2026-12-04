@@ -62,6 +62,8 @@ class RunContext:
     # This turn's own message, without the session history, and the session it belongs to (None for a channel mention).
     message: str = ""
     session_id: str | None = None
+    # The model this turn asked for. None: the runtime uses its own default.
+    model: str | None = None
 
 
 def _aware(value: dt.datetime) -> dt.datetime:
@@ -158,6 +160,7 @@ def exchange_lease(
         push_requested=PUSH_TRIGGER in invocation.prompt,
         message=invocation.prompt,
         session_id=str(invocation.session_id) if invocation.session_id else None,
+        model=invocation.model,
     )
     db.commit()
     return context

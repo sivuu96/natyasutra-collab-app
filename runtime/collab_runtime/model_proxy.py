@@ -1,8 +1,9 @@
-"""A local proxy that holds the Anthropic key, so the Claude Code process never has it.
+"""A local proxy that holds the Anthropic credential, so the Claude Code process never has it.
 
-The CLI is pointed at this proxy (ANTHROPIC_BASE_URL). The proxy adds the real key to each request, forwards it to
-the Anthropic API, and streams the reply back. Only the runtime process holds the key, and the agent's tools cannot
-read it: its environment contains a placeholder, not the key.
+The credential is either an API key (sent as x-api-key) or a subscription OAuth token from `claude setup-token`
+(sent as a bearer token). The CLI is pointed at this proxy (ANTHROPIC_BASE_URL). The proxy adds the real credential to
+each request, forwards it to the Anthropic API, and streams the reply back. Only the runtime process holds the
+credential, and the agent's tools cannot read it: the CLI's environment contains a placeholder, not the credential.
 
 The proxy listens on 127.0.0.1 on a random port, serves one run, and stops when the run ends. It forwards only
 paths under /v1/, so it cannot be used to reach anything else.
@@ -33,6 +34,24 @@ DROP_RESPONSE = {
 }
 
 
+OAUTH_PREFIX = "sk-ant-oat"  # what `claude setup-token` prints
+OAUTH_BETA = "oauth-2025-04-20"  # the capability the API requires on a request that carries an OAuth token
+
+
+def is_oauth_token(credential: str) -> bool:
+    """True for a subscription token from `claude setup-token`; anything else is treated as an API key."""
+    return credential.startswith(OAUTH_PREFIX)
+
+
+def _require_oauth_beta(headers: dict[str, str]) -> None:
+    """Make sure anthropic-beta lists the OAuth capability. The CLI normally sends it; this is the safety net."""
+    name = next((key for key in headers if key.lower() == "anthropic-beta"), "anthropic-beta")
+    present = [part.strip() for part in headers.get(name, "").split(",") if part.strip()]
+    if OAUTH_BETA not in present:
+        present.append(OAUTH_BETA)
+    headers[name] = ",".join(present)
+
+
 class ModelProxy:
     def __init__(
         self,
@@ -42,6 +61,7 @@ class ModelProxy:
         http: httpx.Client | None = None,
     ) -> None:
         self._key = api_key
+        self.oauth = is_oauth_token(api_key)
         self._upstream = upstream.rstrip("/")
         self._http = http or httpx.Client(timeout=httpx.Timeout(600.0, connect=10.0))
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -93,7 +113,11 @@ class ModelProxy:
             for name, value in handler.headers.items()
             if name.lower() not in DROP_REQUEST
         }
-        headers["x-api-key"] = self._key
+        if self.oauth:
+            headers["authorization"] = f"Bearer {self._key}"
+            _require_oauth_beta(headers)
+        else:
+            headers["x-api-key"] = self._key
         # The reply is passed on without decoding, and its content-encoding header is dropped. So ask for plain text;
         # otherwise httpx's default (gzip) would send compressed bytes that the CLI reads as garbage.
         headers["accept-encoding"] = "identity"
@@ -115,4 +139,4 @@ class ModelProxy:
             handler.send_error(502, "model service unavailable")
 
 
-__all__ = ["DROP_REQUEST", "UPSTREAM_URL", "ModelProxy"]
+__all__ = ["DROP_REQUEST", "UPSTREAM_URL", "ModelProxy", "is_oauth_token"]

@@ -16,7 +16,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-ANTHROPIC_KEY_SHAPE = re.compile(r"sk-ant-[A-Za-z0-9_\-]{8,}")
+from collab_runtime.model_proxy import OAUTH_PREFIX
+
+ANTHROPIC_KEY_SHAPE =re.compile(r"sk-ant-[A-Za-z0-9_\-]{8,}")
 MAX_OUTPUT_BYTES = 1_000_000
 
 
@@ -81,15 +83,21 @@ def build_claude_args(
 
 
 
-def child_env(home: str, base_url: str) -> dict[str, str]:
-    """The CLI's whole environment. It never holds the Anthropic key: the runtime's proxy adds the key."""
-    return {
+def child_env(home: str, base_url: str, *, oauth: bool = False) -> dict[str, str]:
+    """The CLI's whole environment. It never holds the Anthropic credential: the runtime's proxy adds it.
+
+    The placeholder tells the CLI which kind of sign-in to behave as. An API key placeholder makes it send API-key
+    requests; an OAuth placeholder makes it send the headers a subscription token needs. Only one is ever set, because
+    the CLI prefers an API key when both are present.
+    """
+    env = {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "HOME": home,
         "LANG": "C.UTF-8",
         "ANTHROPIC_BASE_URL": base_url,
-        "ANTHROPIC_API_KEY": "held-by-runtime",  # a placeholder: the CLI needs a value, the proxy supplies the real one
     }
+    env["CLAUDE_CODE_OAUTH_TOKEN" if oauth else "ANTHROPIC_API_KEY"] = "held-by-runtime"
+    return env
 
 
 @dataclass
@@ -156,7 +164,7 @@ class ClaudeRunner:
         emit_text: Callable[[str], None],
         cwd: str | None = None,
     ) -> RunOutcome:
-        env = child_env(workdir, base_url)
+        env = child_env(workdir, base_url, oauth=api_key.startswith(OAUTH_PREFIX))
         # stderr goes to a file, not a pipe: an unread pipe could fill up and stall the child.
         # Closed on every path below; a with-block would not cover the reads after the process ends.
         stderr_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")  # noqa: SIM115

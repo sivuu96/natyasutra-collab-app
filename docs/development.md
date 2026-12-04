@@ -100,7 +100,8 @@ Migrations are PostgreSQL-first. Constraint names must be wrapped in `op.f(...)`
 | `f8a9b0c1d2e3` | Session deletion: a `deleted_at` marker; the rows are kept. Reversible: drops the column. |
 | `a0b1c2d3e4f5` | Drops two columns nothing read: a run's result-message link and a session's closed-at time. Reversible: restores the empty columns. |
 | `b1c2d3e4f5a6` | Agents may be flagged for writing (`agents.can_write`, default off). Reversible: drops the column. |
-| `a1b2c3d4e5f6` | The session working folder: one row per saved turn (`session_workspace_turns`), with the file list, the changes and the diff. Reversible: drops the table. This is the head. |
+| `a1b2c3d4e5f6` | The session working folder: one row per saved turn (`session_workspace_turns`), with the file list, the changes and the diff. Reversible: drops the table. |
+| `c2d3e4f5a6b7` | The model a session turn asked for: `agent_invocations.model`, nullable. Reversible: drops the column. This is the head. |
 
 The bridge migration was checked on PostgreSQL 16: it refused with a device-backed agent present, ran after that agent was removed, and `alembic check` reported no drift. The latest migration was checked the same way: upgrade, downgrade, upgrade, then `alembic check`, with no drift.
 

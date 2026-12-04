@@ -26,6 +26,7 @@ from app.services.audit import record_audit
 from app.services.authz import ROLE_RANK, get_membership, load_project_for
 from app.services.events import record_event
 from app.services.files import files_by_invocation
+from app.services.model_choice import DEFAULT_MODEL, MODEL_OPTIONS, is_allowed, label_for
 
 router = APIRouter(tags=["sessions"])
 
@@ -40,6 +41,14 @@ class SessionIn(BaseModel):
 
 class TurnIn(BaseModel):
     body: str = Field(min_length=1, max_length=10000)
+    # One of the hub's model ids (GET /agent-models). Left out, the turn uses the default.
+    model: str | None = Field(default=None, max_length=60)
+
+
+class ModelOptionOut(BaseModel):
+    id: str
+    label: str
+    is_default: bool
 
 
 class VisibilityIn(BaseModel):
@@ -72,6 +81,8 @@ class SessionMessageOut(BaseModel):
     invocation_id: uuid.UUID | None
     created_at: Any
     files: list[RunFileOut] = []
+    # The model that wrote an agent reply (a name for people, e.g. "Sonnet 5.5"). None for a person's message.
+    model: str | None = None
 
 
 class TurnOut(BaseModel):
@@ -162,6 +173,12 @@ def _owned_session(db: Session, user: User, project_id: uuid.UUID, session_id: u
     if session.owner_user_id != user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the session owner can do that")
     return session
+
+
+@router.get("/agent-models", response_model=list[ModelOptionOut])
+def agent_models(_: User = Depends(get_current_user)) -> list[ModelOptionOut]:
+    """The models a turn can use. The first call a session screen makes to fill its model picker."""
+    return [ModelOptionOut(id=o.id, label=o.label, is_default=o.id == DEFAULT_MODEL) for o in MODEL_OPTIONS]
 
 
 @router.post("/projects/{project_id}/sessions", response_model=SessionOut, status_code=status.HTTP_201_CREATED)
@@ -293,6 +310,13 @@ def session_messages(
     )
     rows.reverse()
     files = files_by_invocation(db, [m.invocation_id for m in rows if m.invocation_id])
+    invocation_ids = [m.invocation_id for m in rows if m.invocation_id and m.role == "agent"]
+    models: dict[uuid.UUID, str | None] = {}
+    if invocation_ids:
+        found = db.execute(
+            select(AgentInvocation.id, AgentInvocation.model).where(AgentInvocation.id.in_(invocation_ids))
+        )
+        models = {row[0]: row[1] for row in found}
     out: list[SessionMessageOut] = []
     for m in rows:
         author = db.get(User, m.author_user_id) if m.author_user_id else None
@@ -311,6 +335,7 @@ def session_messages(
                 ]
                 if m.invocation_id
                 else [],
+                model=label_for(models.get(m.invocation_id)) if m.role == "agent" and m.invocation_id else None,
             )
         )
     return out
@@ -345,6 +370,10 @@ def post_turn(
     if busy is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A turn is already in progress")
 
+    model = payload.model or DEFAULT_MODEL
+    if not is_allowed(model):
+        raise HTTPException(status_code=422, detail="That model is not available")
+
     db.add(
         AgentSessionMessage(
             session_id=session.id, project_id=project_id, role="user", author_user_id=user.id, body=payload.body
@@ -352,7 +381,9 @@ def post_turn(
     )
     outcome = Outcome()
     try:
-        invocation_id = create_session_turn(db, session=session, body=payload.body, requester=user, outcome=outcome)
+        invocation_id = create_session_turn(
+            db, session=session, body=payload.body, requester=user, outcome=outcome, model=model
+        )
     except ValueError as error:
         db.rollback()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error

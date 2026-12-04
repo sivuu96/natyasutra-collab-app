@@ -187,6 +187,14 @@ export interface SessionMessage {
   invocation_id: string | null;
   created_at: string;
   files: RunFile[];
+  // The model that wrote an agent reply, e.g. "Sonnet 5.5". Null for a person's message.
+  model: string | null;
+}
+
+export interface ModelOption {
+  id: string;
+  label: string;
+  is_default: boolean;
 }
 
 export interface WorkspaceFile {

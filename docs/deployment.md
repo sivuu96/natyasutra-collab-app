@@ -146,7 +146,7 @@ Create two secrets in Secret Manager:
 
 | Secret | Contents |
 |---|---|
-| `anthropic-api-key` | An Anthropic API key for the team's usage. Not a personal key. |
+| `anthropic-api-key` | The credential the agents use: an Anthropic API key, or a subscription OAuth token from `claude setup-token` (starts `sk-ant-oat`). The runtime detects which by its prefix. |
 | `github-app-key` | The private key (PEM) of the GitHub App. |
 
 Never put either value in a file in the repository, in Render, or in chat.

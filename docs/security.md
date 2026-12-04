@@ -122,6 +122,12 @@ These are known and accepted for a small trusted team. Each must be addressed be
 - **Deleted sessions keep their saved state for a while.** The hub hides a deleted session at once, but its bucket object expires 60 days after its last save, and the bucket keeps deleted objects for 7 days. A deletion that must erase the state at once needs a separate step.
 - **Email dependency.** Password reset depends on Brevo and a verified sender address. If email is not configured, reset requests are refused with a clear message, and operators reset passwords with `scripts.manage set-password`.
 
+- **Subscription OAuth credential.** The agents may run on a subscription OAuth token instead of an API key. Anthropic's terms
+  ([Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)) limit that to ordinary individual use by the
+  account holder and bar routing other people's requests through plan credentials. Use it only while one person, the account holder, sends
+  the prompts. The token lasts about a year and cannot be revoked from the hub; to revoke it, sign out the sessions in the Claude account
+  settings. The agent's shell cannot read it: the CLI only holds a placeholder.
+
 ## 11. Reporting a problem
 
 Report security problems to the project owner directly, not in a channel. Do not paste secrets, tokens or private conversations into an issue or a message. If a secret may have leaked, rotate it first (see [deployment](deployment.md#5-operating-the-hub)), then report.

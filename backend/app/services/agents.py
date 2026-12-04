@@ -146,6 +146,7 @@ def create_session_turn(
     body: str,
     requester: User,
     outcome: Outcome,
+    model: str | None = None,
 ) -> uuid.UUID:
     """One turn of a dedicated session. The run carries the session's earlier turns (see services/transcript.py)."""
     agent = db.get(Agent, session.agent_id)
@@ -159,6 +160,7 @@ def create_session_turn(
         requested_by_user_id=requester.id,
         status=InvocationStatus.QUEUED.value,
         prompt=body[:10000],
+        model=model,
     )
     db.add(invocation)
     db.flush()
