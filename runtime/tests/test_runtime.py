@@ -400,3 +400,12 @@ def test_a_turn_uses_the_model_the_hub_named_and_falls_back_to_the_default() -> 
     assert _model_for({"model": None}, config) == config.claude_model
     assert _model_for({"model": "--dangerously-skip-permissions"}, config) == config.claude_model
     assert _model_for({"model": 5}, config) == config.claude_model
+
+
+def test_the_cli_init_line_names_the_model_it_started_with() -> None:
+    from collab_runtime.harness import parse_stream_line
+
+    init = parse_stream_line('{"type":"system","subtype":"init","model":"claude-opus-5-5","session_id":"s"}')
+    assert (init.kind, init.text) == ("init", "claude-opus-5-5")
+    assert parse_stream_line('{"type":"system","subtype":"init"}').kind == "other"
+    assert parse_stream_line('{"type":"system","subtype":"hook"}').kind == "other"

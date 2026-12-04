@@ -360,6 +360,20 @@ def _report_run(
                     run_finished.set()
                     runner.terminate()
 
+            def report_model(model_used: str) -> None:
+                """Tell the hub which model the CLI actually started with. Display only: a failure never fails the turn."""
+                log.info("agent model=%s", model_used[:60])
+                if run_finished.is_set():
+                    return
+                try:
+                    sequencer.send("model", text=model_used[:60])
+                except HubError as error:
+                    if error.code == "run_finished":
+                        run_finished.set()
+                        runner.terminate()
+                    else:
+                        log.warning("model not reported: HTTP %s", error.status_code)
+
             sequencer.send("progress", text="Running the agent")
             if summary_dir is not None:
                 baseline = workspace.scan(summary_dir)  # what the folder held before this turn
@@ -373,6 +387,7 @@ def _report_run(
                     workdir=home_dir,  # the CLI's home: its session files live here, so they can be saved
                     cwd=cwd,
                     emit_text=emit,
+                    on_model=report_model,
                 )
             _mark("agent_finished")
             if session_id and session_store is not None and outcome.ok and not run_finished.is_set():

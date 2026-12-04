@@ -5,6 +5,7 @@ failure ends the run.
 Each event is applied at most once, keyed by (invocation, sequence).
 """
 
+import re
 import uuid
 from typing import Any, Literal
 
@@ -21,6 +22,7 @@ from app.models.work import Message
 from app.services.agents import _project_envelope, session_scope
 from app.services.files import MAX_FILES_PER_RUN
 
+MODEL_REPORTED = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-\[\]]{0,59}$")
 MAX_WORKSPACE_FILES = 2_000
 MAX_WORKSPACE_CHANGES = 500
 CHANGE_KINDS = frozenset({"added", "changed", "removed"})
@@ -29,7 +31,7 @@ CHANGE_KINDS = frozenset({"added", "changed", "removed"})
 class RunEventIn(BaseModel):
     sequence: int = Field(ge=0, le=1_000_000)
     type: Literal[
-        "started", "progress", "heartbeat", "output", "message", "file", "workspace", "completed", "failed"
+        "started", "progress", "heartbeat", "output", "message", "file", "workspace", "model", "completed", "failed"
     ]
     text: str | None = Field(default=None, max_length=20_000)
     code: str | None = Field(default=None, max_length=60)
@@ -153,6 +155,11 @@ def apply_runtime_event(db: Session, invocation_id: uuid.UUID, event: RunEventIn
         _store_run_file(db, invocation, event.name, event.content)
     elif event.type == "workspace":
         _store_workspace(db, invocation, event)
+    elif event.type == "model":
+        # The model the CLI started with. It replaces the requested one, so the label shows what really ran.
+        reported = (event.text or "").strip()
+        if MODEL_REPORTED.match(reported):
+            invocation.model = reported
     elif event.type == "message":
         _mark_running(invocation)
         publish.extend(_persist_reply(db, invocation, agent, event.text or ""))

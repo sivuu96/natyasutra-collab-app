@@ -111,3 +111,21 @@ def test_a_lease_token_cannot_be_used_as_a_runtime_token(fake_app: FastAPI, fake
     run = _start_run(fake_app, fake_client, handle=f"lease{uuid.uuid4().hex[:6]}")
     response = _post(fake_client, run["token"], {"sequence": 0, "type": "started"})
     assert response.status_code == 401
+
+
+def test_the_model_the_cli_reports_replaces_the_requested_one(fake_app: FastAPI, fake_client: TestClient) -> None:
+    invocation_id, token = _runtime_token(fake_app, fake_client)
+    _post(fake_client, token, {"sequence": 0, "type": "started"})
+
+    assert _post(fake_client, token, {"sequence": 1, "type": "model", "text": "claude-opus-5-5"}).status_code == 200
+    with fake_app.state.session_factory() as db:
+        invocation = db.get(AgentInvocation, invocation_id)
+        assert invocation is not None
+        assert invocation.model == "claude-opus-5-5"
+
+    # A value that is not shaped like a model name is ignored; the run carries on.
+    assert _post(fake_client, token, {"sequence": 2, "type": "model", "text": "x y; drop"}).status_code == 200
+    with fake_app.state.session_factory() as db:
+        invocation = db.get(AgentInvocation, invocation_id)
+        assert invocation is not None
+        assert invocation.model == "claude-opus-5-5"

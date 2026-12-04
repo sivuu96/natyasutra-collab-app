@@ -112,7 +112,7 @@ class RunOutcome:
 
 @dataclass
 class ParsedLine:
-    kind: str  # "text", "result", or "other"
+    kind: str  # "text", "init", "result", or "other"
     text: str = ""
     is_error: bool = False
 
@@ -125,6 +125,8 @@ def parse_stream_line(line: str) -> ParsedLine:
         return ParsedLine("other")
     if not isinstance(obj, dict):
         return ParsedLine("other")
+    if obj.get("type") == "system" and obj.get("subtype") == "init" and isinstance(obj.get("model"), str):
+        return ParsedLine("init", text=obj["model"])  # the model the CLI actually started with
     if obj.get("type") == "assistant":
         blocks = (obj.get("message") or {}).get("content") or []
         texts = [b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
@@ -163,6 +165,7 @@ class ClaudeRunner:
         workdir: str,
         emit_text: Callable[[str], None],
         cwd: str | None = None,
+        on_model: Callable[[str], None] | None = None,
     ) -> RunOutcome:
         env = child_env(workdir, base_url, oauth=api_key.startswith(OAUTH_PREFIX))
         # stderr goes to a file, not a pipe: an unread pipe could fill up and stall the child.
@@ -197,7 +200,10 @@ class ClaudeRunner:
             assert proc.stdout is not None
             for raw in proc.stdout:
                 parsed = parse_stream_line(raw.rstrip("\n"))
-                if parsed.kind == "text" and parsed.text:
+                if parsed.kind == "init":
+                    if on_model is not None:
+                        on_model(parsed.text)
+                elif parsed.kind == "text" and parsed.text:
                     text = redact(parsed.text, api_key)
                     if outcome.emitted_bytes + len(text) > MAX_OUTPUT_BYTES:
                         if "output_truncated" not in outcome.notes:
