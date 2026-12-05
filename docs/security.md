@@ -27,7 +27,7 @@ Browser ──(cookie + CSRF)──▶ Hub ──(identity token, then lease; be
 - **Browser to hub.** Session cookie, CSRF check on writes, project membership on every project route.
 - **Hub to Cloud Run.** The hub signs each run request with the dispatcher account's identity token. Cloud Run accepts only callers holding the `run.invoker` role on the runtime service, so the service is private. The dispatcher account cannot read secrets.
 - **Files returned by the agent.** The agent returns files in its reply rather than writing them. A file is text, checked by name and size by both the runtime and the hub, and only people who can see its run can download it. Downloads are sent as plain-text attachments with `nosniff`, so the browser never renders them.
-- **Runtime to hub.** The runtime has no account. It holds one lease, exchanges it once, and then uses a 15-minute token for its own invocation.
+- **Runtime to hub.** The runtime has no account. It holds one lease, exchanges it once, and then uses a 45-minute token for its own invocation.
 - **Runtime to secrets, GitHub and the session bucket.** The runtime's account (`agent-runtime`) can read two named secrets and read and write the session bucket. The GitHub token it creates covers one repository: read-only for clones, or write for a run of an agent the operator flagged that asks for a push with `#commit-push`. The write token is written into the session's clone, so the agent can read it.
 
 ## 3. Threats and controls

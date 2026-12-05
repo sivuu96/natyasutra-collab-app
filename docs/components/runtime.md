@@ -163,7 +163,7 @@ Rules:
 - The Anthropic key never enters the Claude Code process. The proxy holds it and adds it to each request. The CLI sees only the proxy's address and a placeholder. The proxy forwards only `/v1/` paths and stops when the run ends.
 - **The agent has a shell.** Every run has `Bash`, which the folder rules do not limit. The read and search tools are limited to the run's folder by permission rules, and those rules were tested on Linux with the pinned CLI. A run for a flagged agent also has `Edit` and `Write` in its folder, with `.git` denied to those two tools.
 - **Accepted exposure.** The shell can reach the runtime's process memory and the Google metadata server. From there, the model key and the GitHub App key can be reached, and the shell can send anything it can read to any host. This was accepted deliberately. See [Security](../security.md#7-agent-safety-rules).
-- The runtime trusts nothing it receives except the hub's answer to its lease. Its token expires after 15 minutes and works only for its own invocation.
+- The runtime trusts nothing it receives except the hub's answer to its lease. Its token expires after 45 minutes and works only for its own invocation.
 - The GitHub token covers one repository. A read token is used for clones; a write token is requested only for a run that asks for a push.
 - The App's private key is in Secret Manager, never in the image or the environment.
 - The service's account (`agent-runtime`) can read the two secrets, write the session bucket and write logs, and nothing else. See [deployment](../deployment.md#34-service-accounts-and-roles).

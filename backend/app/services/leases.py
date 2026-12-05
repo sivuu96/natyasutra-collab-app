@@ -24,7 +24,7 @@ from app.models.execution import InvocationLease
 from app.services.execution import hash_token
 from app.services.transcript import session_prompt
 
-RUNTIME_TOKEN_MINUTES = 15
+RUNTIME_TOKEN_MINUTES = 45  # longer than a run can last (the service stops a run at 30 minutes; the hub at 40)
 RUNTIME_AUDIENCE = "collab-runtime"
 RUNTIME_ISSUER = "collab-hub"
 

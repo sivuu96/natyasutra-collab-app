@@ -76,7 +76,7 @@ def test_exchange_returns_the_run_context_and_a_runtime_token(fake_app: FastAPI,
     assert body["prompt"] == "@leaseclaude summarise the open decisions"
     assert body["agent_handle"] == "leaseclaude"
     assert body["harness"] == "claude_code"
-    assert body["runtime_expires_in"] == 15 * 60
+    assert body["runtime_expires_in"] == 45 * 60
     with fake_app.state.session_factory() as db:
         invocation = db.get(AgentInvocation, run["invocation_id"])
         assert invocation is not None

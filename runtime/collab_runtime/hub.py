@@ -1,9 +1,12 @@
 """Client for the hub's internal execution endpoints. Only the run lease or runtime token is ever sent."""
 
+import logging
 import time
 from typing import Any
 
 import httpx
+
+log = logging.getLogger("collab.hub")
 
 EXCHANGE_PATH = "/api/v1/internal/executions/exchange"
 EVENTS_PATH = "/api/v1/internal/executions/events"
@@ -48,13 +51,23 @@ class HubClient:
             except httpx.HTTPError as error:
                 last = error
             else:
-                if response.status_code < 500:
-                    if response.status_code >= 400:
-                        raise HubError(response.status_code, _detail(response))
+                if response.status_code < 400:
                     return
-                last = HubError(response.status_code, "hub_unavailable")
+                code = _detail(response)
+                if not _transient(response.status_code, code):
+                    raise HubError(response.status_code, code)
+                last = HubError(response.status_code, code)
             time.sleep(self._backoff * (attempt + 1))
+        log.error("event not delivered after %d tries: %s", self._retries, last)
         raise HubError(503, "hub_unreachable") from last
+
+
+def _transient(status: int, code: str) -> bool:
+    """A failure worth retrying. A server error, a timeout or a rate limit, and a 403 that did not come from the hub
+    itself (the hub always answers with a JSON code; a proxy or edge in front of it does not)."""
+    if status >= 500 or status in (408, 429):
+        return True
+    return status == 403 and code.startswith("non_json")
 
 
 def _detail(response: httpx.Response) -> str:
@@ -62,7 +75,8 @@ def _detail(response: httpx.Response) -> str:
     try:
         detail = response.json().get("detail")
     except ValueError:
-        return "unknown"
+        # Not the hub's own answer. A short, single-line start of it, so a log shows what answered.
+        return "non_json:" + " ".join(response.text.split())[:60]
     if isinstance(detail, str):
         return detail
     if isinstance(detail, list):

@@ -170,7 +170,7 @@ sequenceDiagram
     W->>DB: bind lease to execution, outbox row done
     S->>H: POST /internal/executions/exchange (lease)
     H->>DB: check lease, mark used, invocation accepted
-    H-->>S: prompt, repository, runtime token (15 min)
+    H-->>S: prompt, repository, runtime token (45 min)
     S->>H: events: started, progress, heartbeat (runtime token)
     H->>DB: store event sequence, invocation running
     S->>A: Claude Code calls the model through the proxy
@@ -184,7 +184,7 @@ In words:
 1. The browser sends the message to the hub. The hub saves the message, an invocation marked `queued` and an outbox row in one transaction, then answers `201`. Nothing has started yet.
 2. The worker (inside the hub, every few seconds) picks up the outbox row. It creates a one-use lease for this run and stores only its hash.
 3. The worker sends the run to the runtime service, in a background thread so it doesn't wait. The request carries the execution name and the lease, signed with the hub's dispatcher identity.
-4. The runtime exchanges the lease for the run's context: the prompt, the repository and a runtime token valid for 15 minutes. The hub marks the lease used and the invocation `accepted`.
+4. The runtime exchanges the lease for the run's context: the prompt, the repository and a runtime token valid for 45 minutes. The hub marks the lease used and the invocation `accepted`.
 5. The runtime reports progress and heartbeats, then runs Claude Code (section 7). Its output arrives as events.
 6. The hub stores files and the reply, and pushes each change to open browsers. The reply appears in the channel with no page reload.
 
@@ -396,7 +396,7 @@ stateDiagram-v2
 | Limit | Value | Enforced by |
 |---|---|---|
 | Lease lifetime | 10 minutes | Hub: a lease must be exchanged within it |
-| Runtime token lifetime | 15 minutes | Hub: checked on every event |
+| Runtime token lifetime | 45 minutes | Hub: checked on every event |
 | Dispatch attempts | 3, with a short pause | Hub, background thread |
 | Start timeout (queued or accepted with no activity) | 15 minutes | Sweeper |
 | Heartbeat timeout (running, no activity) | 5 minutes | Sweeper |
@@ -431,7 +431,7 @@ A cancelled run stops at its next heartbeat, within 30 seconds, when the hub ref
 
 1. **Browser to hub.** Session cookie, CSRF protection on writes, membership checks on every project route.
 2. **Hub to runtime service.** Google identity token, checked by Cloud Run; only the dispatcher account can call the service.
-3. **Runtime to hub.** One-use lease for the exchange, then a 15-minute token bound to one run.
+3. **Runtime to hub.** One-use lease for the exchange, then a 45-minute token bound to one run.
 4. **Runtime to secrets and GitHub.** The service account reads two named secrets; the GitHub token covers one repository and only reads it.
 5. **Agent to the rest of the world.** Its file tools are confined to its folder. Its shell is not, and it can reach the model through the proxy and any other host. Edit and Write exist only for flagged agents. Its own keys are kept out of its environment, but the shell can reach them through the runtime's memory and the metadata server.
 6. **Runtime to the session bucket.** Only the runtime's service account can read or write it. Each session has one archive, saved after each successful turn and restored before the next.
@@ -482,7 +482,7 @@ This section lists every message between the hub, the runtime service and the ou
 | Dispatcher service-account key | Downloaded once from Google Cloud, stored in Render as `GCP_DISPATCHER_KEY` | Service-account JSON, base64-encoded | Until rotated | Never sent; the hub uses it to sign identity tokens | Google |
 | Identity token (dispatch) | The hub, for each dispatch, refreshed when it expires | Google-signed token whose audience is the service URL | About one hour | `Authorization: Bearer` on `POST /runs` | Cloud Run IAM, which requires `run.invoker` |
 | Run lease | The hub's outbox worker, for each dispatch attempt | Random URL-safe string of 32 bytes (43 characters) | 10 minutes, one use. The hub stores only its SHA-256 | `Authorization: Bearer` on the exchange, and in the dispatch body | The hub: hash match, not revoked, not expired, not used, bound to this execution, repository allowed |
-| Runtime token | The hub, when the lease is exchanged | HS256 JWT signed with `RUNTIME_TOKEN_SECRET`. Claims: `sub` = invocation ID, `aud` = `collab-runtime`, `iss` = `collab-hub`, `iat`, `exp` | 15 minutes | `Authorization: Bearer` on every event | The hub: signature, audience, issuer, expiry and subject |
+| Runtime token | The hub, when the lease is exchanged | HS256 JWT signed with `RUNTIME_TOKEN_SECRET`. Claims: `sub` = invocation ID, `aud` = `collab-runtime`, `iss` = `collab-hub`, `iat`, `exp` | 45 minutes | `Authorization: Bearer` on every event | The hub: signature, audience, issuer, expiry and subject |
 | GitHub App JWT | The runtime, for each run | RS256 JWT signed with the App's private key. Claims: `iss` = App ID, `iat` = now minus 60 s, `exp` = now plus 540 s | About 9 minutes from signing | `Authorization: Bearer` on the token request | GitHub |
 | GitHub installation token | The runtime, for each run | Token returned by GitHub, limited to one repository with read-only contents | About one hour | `Authorization: basic` header on git commands (16.7) | GitHub |
 | GitHub write token | The runtime, for a run of a flagged agent whose message contains `#commit-push`, before the agent starts | Token returned by GitHub, limited to one repository with contents write | About one hour | `Authorization: basic` header in the clone's git config, which the agent can read (16.7) | GitHub |
@@ -531,7 +531,7 @@ Success, `200`:
   "session_id": "<uuid, or null for a channel mention>",
   "agent_handle": "claude",
   "harness": "claude_code",
-  "runtime_token": "<HS256 JWT, 15 minutes>",
+  "runtime_token": "<HS256 JWT, 45 minutes>",
   "runtime_expires_in": 900,
   "repository": "owner/name",
   "ref": "main",

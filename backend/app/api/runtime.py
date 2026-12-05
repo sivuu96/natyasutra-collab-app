@@ -49,7 +49,7 @@ def exchange(
     authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ) -> ExchangeOut:
-    """Trade a one-use run lease for the run context and a 15-minute runtime token."""
+    """Trade a one-use run lease for the run context and a 45-minute runtime token."""
     try:
         context = exchange_lease(
             db,

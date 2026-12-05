@@ -409,3 +409,42 @@ def test_the_cli_init_line_names_the_model_it_started_with() -> None:
     assert (init.kind, init.text) == ("init", "claude-opus-5-5")
     assert parse_stream_line('{"type":"system","subtype":"init"}').kind == "other"
     assert parse_stream_line('{"type":"system","subtype":"hook"}').kind == "other"
+
+
+def _client_for(statuses: list[httpx.Response]) -> tuple[HubClient, list[httpx.Request]]:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return statuses[min(len(seen), len(statuses)) - 1]
+
+    return HubClient("https://hub.example", http=httpx.Client(transport=httpx.MockTransport(handler)), backoff=0), seen
+
+
+def test_a_403_that_is_not_the_hubs_own_answer_is_retried() -> None:
+    client, seen = _client_for([httpx.Response(403, text="<html>Forbidden by edge</html>"), httpx.Response(200, json={})])
+    client.post_event(runtime_token="t", event={"sequence": 0, "type": "started"})
+    assert len(seen) == 2
+
+
+def test_a_403_from_the_hub_with_a_code_is_not_retried_and_a_429_is() -> None:
+    client, seen = _client_for([httpx.Response(403, json={"detail": "forbidden"})])
+    with pytest.raises(HubError) as refused:
+        client.post_event(runtime_token="t", event={"sequence": 0, "type": "started"})
+    assert refused.value.code == "forbidden" and len(seen) == 1
+
+    client, seen = _client_for([httpx.Response(429), httpx.Response(200, json={})])
+    client.post_event(runtime_token="t", event={"sequence": 0, "type": "started"})
+    assert len(seen) == 2
+
+
+def test_an_expired_token_is_refused_at_once_and_the_unknown_reply_is_named() -> None:
+    client, seen = _client_for([httpx.Response(401, json={"detail": "invalid_runtime_token"})])
+    with pytest.raises(HubError) as refused:
+        client.post_event(runtime_token="t", event={"sequence": 0, "type": "started"})
+    assert refused.value.code == "invalid_runtime_token" and len(seen) == 1
+
+    client, _ = _client_for([httpx.Response(403, text="Access\n denied")] * 3)
+    with pytest.raises(HubError) as failed:
+        client.post_event(runtime_token="t", event={"sequence": 0, "type": "started"})
+    assert failed.value.code == "hub_unreachable"
