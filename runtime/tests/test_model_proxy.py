@@ -174,3 +174,19 @@ def test_the_cli_gets_a_placeholder_for_whichever_sign_in_is_used() -> None:
 
     assert key_env["ANTHROPIC_API_KEY"] == "held-by-runtime" and "CLAUDE_CODE_OAUTH_TOKEN" not in key_env
     assert oauth_env["CLAUDE_CODE_OAUTH_TOKEN"] == "held-by-runtime" and "ANTHROPIC_API_KEY" not in oauth_env
+
+
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [(None, "200000"), ("150000", "150000"), ("auto", None), ("AUTO", None), ("200k", "200000"), ("-5", "200000")],
+)
+def test_the_cli_compacts_against_the_configured_window(
+    monkeypatch: pytest.MonkeyPatch, setting: str | None, expected: str | None
+) -> None:
+    from collab_runtime.harness import child_env
+
+    if setting is None:
+        monkeypatch.delenv("AUTO_COMPACT_WINDOW", raising=False)
+    else:
+        monkeypatch.setenv("AUTO_COMPACT_WINDOW", setting)
+    assert child_env("/home", "http://127.0.0.1:1").get("CLAUDE_CODE_AUTO_COMPACT_WINDOW") == expected

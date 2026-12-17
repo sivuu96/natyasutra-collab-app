@@ -49,6 +49,7 @@ The service gets these from its environment. The hub sends the per-run values in
 | `SESSION_BUCKET` | service | The Cloud Storage bucket that keeps each session's saved state, `natyasutra-agent-sessions`. Unset means sessions keep only the transcript, as before saved state existed. |
 | `CLAUDE_MODEL` | service | The model used when a turn names none. Default `claude-haiku-5-5`. A session turn names its own model (see below). |
 | `CLAUDE_BINARY` | image | Default `claude`. |
+| `AUTO_COMPACT_WINDOW` | service | The context size, in tokens, that the agent's CLI compacts against. It is passed to the CLI as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. Default `200000`. `auto` leaves it to the CLI, which for some models (Opus) allows a far larger context, and every call then re-reads more and uses more of the plan's limits. A value that is not a whole number of tokens is ignored. Change it with `gcloud run services update ... --update-env-vars AUTO_COMPACT_WINDOW=<n>`, with no rebuild. |
 | `RUN_TIMEOUT_SECONDS` | service | Default `1500` (25 minutes). |
 | `HEARTBEAT_SECONDS` | service | Default `30`. |
 

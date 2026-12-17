@@ -97,7 +97,26 @@ def child_env(home: str, base_url: str, *, oauth: bool = False) -> dict[str, str
         "ANTHROPIC_BASE_URL": base_url,
     }
     env["CLAUDE_CODE_OAUTH_TOKEN" if oauth else "ANTHROPIC_API_KEY"] = "held-by-runtime"
+    window = compact_window()
+    if window:
+        env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = window
     return env
+
+
+DEFAULT_COMPACT_WINDOW = "200000"
+
+
+def compact_window() -> str | None:
+    """The context size the CLI compacts against, from the service's AUTO_COMPACT_WINDOW.
+
+    Without it the CLI uses the model's own window, which for some models is far larger, so a session's context (and
+    the usage each call costs) keeps growing. Unset means 200,000 tokens; "auto" leaves the choice to the CLI. Anything
+    that is not a whole number of tokens is ignored, and the default is used.
+    """
+    value = os.environ.get("AUTO_COMPACT_WINDOW", DEFAULT_COMPACT_WINDOW).strip()
+    if value.lower() == "auto":
+        return None
+    return value if value.isdigit() and int(value) > 0 else DEFAULT_COMPACT_WINDOW
 
 
 @dataclass
