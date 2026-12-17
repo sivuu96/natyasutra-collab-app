@@ -220,3 +220,17 @@ The runtime decides by the value's prefix (`sk-ant-oat` is an OAuth token). The 
 
 Only one placeholder is set, because the CLI prefers an API key when both exist. Anthropic's terms limit subscription OAuth to ordinary
 individual use of the account holder; see the note in [security.md](../security.md).
+
+## Usage logging
+
+The proxy measures every model call (`POST /v1/messages`) and logs it under `collab.usage`:
+
+- `model_call n=… model=… status=… ms=… context=… input=… cache_write=… cache_read=… output=… limits={…}`: one per call.
+  `context` is the whole prompt the call carried (input + cache write + cache read). `limits` holds every
+  `anthropic-ratelimit-*` header and `retry-after` from the reply; on a subscription token these show the 5-hour and weekly
+  window state. A refused call is logged as a warning with the first 400 characters of the API's error text.
+- `run_usage calls=… refused=… input=… cache_write=… cache_read=… output=… largest_context=… models={…} last_limits={…}`:
+  one per run, when the proxy stops.
+
+The lines never contain the credential: only the request's model name, the reply's usage numbers, its rate-limit headers and
+its error text are read. To see them: Cloud Run → `collab-agent-runtime-service` → Logs, filter `model_call` or `run_usage`.
