@@ -217,6 +217,64 @@ def test_a_successful_run_reports_started_output_message_and_completed(tmp_path:
     assert all(API_KEY not in str(event) for event in hub.events)
 
 
+SESSION = "22222222-2222-2222-2222-222222222222"
+
+
+class FakeStore:
+    def __init__(self, *, fail_put: bool = False) -> None:
+        self.fail_put = fail_put
+        self.saved: list[str] = []
+
+    def get(self, _session_id: str) -> bytes | None:
+        return None
+
+    def put(self, session_id: str, _data: bytes) -> None:
+        if self.fail_put:
+            raise RuntimeError("bucket unavailable")
+        self.saved.append(session_id)
+
+
+def _session_run(tmp_path: Path, harness: str, store: FakeStore, timeout: float = 20) -> tuple[int, FakeHub]:
+    hub = FakeHub()
+    hub.context["session_id"] = SESSION
+    code = run(
+        _config(_write_fake_harness(tmp_path, harness)),
+        **_identity(),
+        hub=hub,  # type: ignore[arg-type]
+        read_secret=lambda _p, _n: API_KEY,
+        runner=ClaudeRunner(timeout_seconds=timeout),
+        session_store=store,  # type: ignore[arg-type]
+    )
+    return code, hub
+
+
+def test_a_completed_session_turn_saves_its_state(tmp_path: Path) -> None:
+    store = FakeStore()
+    code, hub = _session_run(tmp_path, SUCCESS_HARNESS, store)
+    assert code == 0 and store.saved == [SESSION]
+    assert hub.events[-1]["type"] == "completed"
+
+
+def test_a_failed_session_turn_still_saves_its_state_and_reports_the_failure(tmp_path: Path) -> None:
+    store = FakeStore()
+    code, hub = _session_run(tmp_path, ERROR_HARNESS, store)
+    assert code == 1 and store.saved == [SESSION]
+    assert hub.events[-1]["type"] == "failed" and hub.events[-1]["code"] == "harness_error"
+
+
+def test_a_timed_out_session_turn_still_saves_its_state(tmp_path: Path) -> None:
+    store = FakeStore()
+    code, hub = _session_run(tmp_path, SLOW_HARNESS, store, timeout=1)
+    assert code == 1 and store.saved == [SESSION]
+    assert hub.events[-1]["code"] == "timeout"
+
+
+def test_a_failed_save_after_a_failed_turn_keeps_the_turns_own_failure(tmp_path: Path) -> None:
+    code, hub = _session_run(tmp_path, ERROR_HARNESS, FakeStore(fail_put=True))
+    assert code == 1
+    assert hub.events[-1]["code"] == "harness_error"
+
+
 def test_a_refused_lease_stops_before_any_work(tmp_path: Path) -> None:
     hub = FakeHub(refuse="lease_expired")
     called: list[str] = []

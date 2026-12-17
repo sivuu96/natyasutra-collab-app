@@ -65,14 +65,14 @@ The service gets these from its environment. The hub sends the per-run values in
 9. **Run Claude Code** in the working folder. The command and its arguments are in [What the Claude Code process sees](../architecture.md#9-what-the-claude-code-process-sees).
 10. **Report progress** while it works: `Preparing the repository…`, `Running the agent`, and `Writing the reply`.
 11. **Take files out of the reply.** The agent returns a file as a block in its reply, `<file name="plan.md">…</file>`. The runtime sends each good file as a `file` event and removes the block from the reply. At most five files per reply, each at most 100 KB, with names of letters, digits, dots, dashes and underscores. Refused files are noted in the reply text.
-12. **Save the session's state** (session runs only). After a successful turn, the runtime packs the folder and the CLI's session files and uploads them. The turn is not reported complete until the upload succeeds. If the upload fails, the turn fails.
+12. **Save the session's state** (session runs only). After a successful turn, the runtime packs the folder and the CLI's session files and uploads them. The turn is not reported complete until the upload succeeds. If the upload fails, the turn fails. A turn that failed, timed out or was cancelled is saved too, so the next message continues from what the agent had done.
 13. **Send the working folder summary** (session runs only). A `workspace` event carries the file list, this turn's changes and the diff. It is for display only: if it cannot be built or stored, the turn still completes.
 14. **Report the reply and finish**: `message`, then `completed`. On error, `failed` with a code and a short message.
 15. **Stop the proxy and clean up.** The proxy forgets the key. A session's working folder is deleted; the saved copy is what the next turn uses. Other runs use a temporary folder, which is also deleted.
 
 The runtime sends a heartbeat every 30 seconds while the agent runs. A run that exceeds `RUN_TIMEOUT_SECONDS` is stopped. If the hub cancels the run, the runtime stops Claude Code at its next heartbeat.
 
-Each run logs `timing stage=<name> ms=<n>` lines, measured from the start of the run: `start`, `exchanged`, `secret_read`, `session_restored` (session runs with saved state), `repo_ready`, `agent_started`, `first_output`, `agent_finished`, `session_saved`, and `completed`. They are in the service's Cloud Logging entries.
+Each run logs `timing stage=<name> ms=<n>` lines, measured from the start of the run: `start`, `exchanged`, `secret_read`, `session_restored` (session runs with saved state), `repo_ready`, `agent_started`, `first_output`, `agent_finished`, `session_saved` (or `session_saved_after_failure`), and `completed`. They are in the service's Cloud Logging entries.
 
 ### Working folder
 
@@ -113,7 +113,7 @@ Each session's state is one archive in the bucket `natyasutra-agent-sessions`, n
 
 Rules:
 
-- **Save** happens after each successful turn, before the turn is reported complete. A failed or cancelled turn saves nothing, so the saved state stays at the last successful turn.
+- **Save** happens after each successful turn, before the turn is reported complete. A turn that failed (including hitting a usage limit), timed out or was cancelled is also saved, with the conversation and files as far as the agent got, so "continue" picks up from there. A failed save after a failed turn is only logged; the turn's own failure is what is reported. Only a turn whose CLI never started saves nothing.
 - **Restore** happens before the agent starts. Restoring is strict: an archive may hold only the repository, the CLI's session files and its configuration file. Any link, or any other path, is refused before anything is written, and the turn fails with `session_state_invalid`.
 - **Resume** uses the CLI's `--resume <session id>`. The first turn of a session uses `--session-id`, so the CLI creates the conversation under the session's ID.
 - **Size.** An archive above 300 MB is refused, and the turn fails with `session_too_large` rather than keeping a partial copy.
@@ -188,7 +188,7 @@ The agent can read the write token from the clone's config. The token covers one
 - One request is one run. A session's working folder is removed at the end of each turn; its saved state is what persists.
 - A run is cut off if Cloud Run stops its instance in the middle of it. The runtime does not handle that signal. The hub's sweeper fails the run after about 5 minutes without a heartbeat. A session's last saved state is still the state for its next turn.
 - The CLI's own memory is the saved conversation. Before a session's first saved turn, the transcript's history (up to 40 turns and 20,000 characters) is the only memory.
-- A failed turn is not in the saved conversation, although its message is in the transcript. See [Architecture](../architecture.md#6-a-session-turn).
+- A failed, timed-out or cancelled turn is in the saved conversation up to where it stopped. The reply it was writing when it stopped is not. A turn cut off because Cloud Run stopped the instance is not saved. See [Architecture](../architecture.md#6-a-session-turn).
 - A restored repository is not refreshed from GitHub. Changes pushed to the branch by someone else after the last turn are not in it.
 - The agent cannot open pull requests. Through its shell it can reach any network host. A flagged agent is told to push only to its own branch and never to main or master, and branch protection on GitHub is what enforces that.
 - Scanned PDFs have no text layer, and poppler does not run OCR. Whether the agent can read such pages is not verified.

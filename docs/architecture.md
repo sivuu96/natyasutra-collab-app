@@ -257,7 +257,7 @@ Step by step:
 7. **Start Claude Code.** The CLI starts in the folder, with the arguments and environment in section 9. A session's first turn starts a new conversation under the session's ID; later turns resume it.
 8. **Stream.** Each complete piece of text the agent writes becomes an `output` event. A heartbeat is sent every 30 seconds, so the hub knows the run is alive.
 9. **Files.** The runtime takes `<file name="...">` blocks out of the final reply and checks them. Up to five files, at most 100 KB each, with safe names. Each good file is sent as a `file` event.
-10. **Save.** After a successful session turn, the folder and the conversation files are packed and uploaded to the session bucket. The turn is not reported complete until the upload succeeds. A failed or cancelled turn saves nothing.
+10. **Save.** After a successful session turn, the folder and the conversation files are packed and uploaded to the session bucket. The turn is not reported complete until the upload succeeds. A failed, timed-out or cancelled turn is saved as far as it got, so the next message can continue it.
 11. **Summary.** After a session turn, a `workspace` event carries the folder's file list, this turn's changes and the diff. It is for display; if it fails, the turn still completes.
 12. **Reply.** The remaining text is sent as a `message` event, then `completed`. If the agent failed, a `failed` event carries a short code and message.
 13. **Clean up.** The proxy stops and forgets the key. A session's folder is deleted; its saved copy stays in the bucket. Other runs' temporary folders are deleted too.
@@ -466,7 +466,7 @@ The agent is the least trusted party. Repository content is untrusted input to i
 
 - **One hub instance.** The worker, the sweeper, the rate limiter and the realtime fan-out run in one process.
 - **One run per runtime instance.** A message that arrives during a run starts a new instance if none is free, which is slower.
-- **Memory depends on the saved state.** A session's conversation is saved after each successful turn. Before its first saved turn, the transcript's history (up to 40 turns and 20,000 characters) is the only memory. A failed turn is not in the saved conversation.
+- **Memory depends on the saved state.** A session's conversation is saved after each turn, including a failed, timed-out or cancelled one (up to where it stopped). Before its first saved turn, the transcript's history (up to 40 turns and 20,000 characters) is the only memory.
 - **Writing is opt-in.** Only agents the operator flags can change files, and a push needs `#commit-push` in the message. Never to main or master. The agent cannot open pull requests. Each push is a normal fast-forward push, so a branch that moved is not overwritten. Nothing is reviewed before it is pushed.
 - **The shell is not confined.** Every agent can run shell commands, which can reach what the runtime can reach. See [Security](security.md).
 - **Output is streamed as it is written.** A file's text can show in the stream before the reply is saved without it.

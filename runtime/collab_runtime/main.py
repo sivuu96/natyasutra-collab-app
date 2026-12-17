@@ -390,7 +390,16 @@ def _report_run(
                     on_model=report_model,
                 )
             _mark("agent_finished")
-            if session_id and session_store is not None and outcome.ok and not run_finished.is_set():
+            if session_id and session_store is not None and (not outcome.ok or run_finished.is_set()):
+                # A turn that failed, timed out or was cancelled keeps what the agent did, so the next message can
+                # continue from there. A failed save is only logged: the turn has already failed.
+                if outcome.error_code != "harness_missing":
+                    try:
+                        session_store.put(session_id, pack(workdir))
+                        _mark("session_saved_after_failure")
+                    except Exception as error:  # noqa: BLE001 - the turn's own failure is what gets reported
+                        log.error("session state not saved after a failed turn: %s", type(error).__name__)
+            elif session_id and session_store is not None:
                 # The turn is reported complete only after its state is saved. If the save fails, the turn fails.
                 try:
                     session_store.put(session_id, pack(workdir))

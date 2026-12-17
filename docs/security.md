@@ -118,7 +118,7 @@ These are known and accepted for a small trusted team. Each must be addressed be
 - **Prompt injection.** The agent reads repository text and replies to people. A document can try to change the agent's behaviour or its answer. Confined tools limit the damage, and a flagged agent can push a bad change to its branch, so the agent's replies and pushes should be treated as suggestions, not verified facts.
 - **No review of agent replies.** Replies are not checked before they are shown. Anyone reading a reply should check claims that matter.
 - **Free-plan hosting.** Render and Supabase free plans sleep or pause and have no automatic backups. See [deployment](deployment.md#known-limits).
-- **A failed turn is not in the agent's memory.** Its message stays in the transcript, but the saved conversation stops at the last successful turn. This is a functional limit, not a security control.
+- **A failed turn is kept as far as it got.** A turn that failed, timed out or was cancelled is saved up to where it stopped, including any files the agent changed. Cancelling a turn does not undo its work. This is a functional behaviour, not a security control.
 - **Deleted sessions keep their saved state for a while.** The hub hides a deleted session at once, but its bucket object expires 60 days after its last save, and the bucket keeps deleted objects for 7 days. A deletion that must erase the state at once needs a separate step.
 - **Email dependency.** Password reset depends on Brevo and a verified sender address. If email is not configured, reset requests are refused with a clear message, and operators reset passwords with `scripts.manage set-password`.
 
