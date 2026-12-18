@@ -9,6 +9,7 @@ Security notes:
 import json
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import threading
@@ -159,6 +160,19 @@ def parse_stream_line(line: str) -> ParsedLine:
     return ParsedLine("other")
 
 
+def stop_process_group(proc: subprocess.Popen[str]) -> None:
+    """Stop the harness and everything it started, such as a dev server the agent left running in the background.
+    The harness leads its own process group (start_new_session), so one signal reaches all of them. A program that
+    moved itself into a new session (setsid) escapes this. On a system without process groups, only the harness."""
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass  # the group is already empty
+    if proc.poll() is None:
+        proc.kill()
+
+
 class ClaudeRunner:
     """Runs one harness process at a time. `terminate()` stops it from a signal handler."""
 
@@ -173,7 +187,7 @@ class ClaudeRunner:
         with self._lock:
             self._stopped_by_request = True
             if self._proc is not None and self._proc.poll() is None:
-                self._proc.kill()
+                stop_process_group(self._proc)
 
     def run(
         self,
@@ -201,6 +215,7 @@ class ClaudeRunner:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                start_new_session=True,  # its own process group, so the run can stop everything it started
             )
         except OSError as error:
             stderr_file.close()
@@ -209,7 +224,7 @@ class ClaudeRunner:
         with self._lock:
             self._proc = proc
             if self._stopped_by_request:
-                proc.kill()
+                stop_process_group(proc)
         timer = threading.Timer(self._timeout, self._on_timeout)
         timer.start()
 
@@ -239,8 +254,9 @@ class ClaudeRunner:
             with self._lock:
                 self._proc = None
                 timed_out, requested = self._stopped_by_timeout, self._stopped_by_request
-            if proc.poll() is None:
-                proc.kill()
+            # Always, even after a clean finish: background programs the agent started must not outlive the run,
+            # because the next run may reuse this instance, its memory and its ports.
+            stop_process_group(proc)
 
         stderr_file.seek(0)
         stderr_tail = redact(stderr_file.read()[-300:], api_key)
@@ -264,4 +280,4 @@ class ClaudeRunner:
         with self._lock:
             self._stopped_by_timeout = True
             if self._proc is not None and self._proc.poll() is None:
-                self._proc.kill()
+                stop_process_group(self._proc)

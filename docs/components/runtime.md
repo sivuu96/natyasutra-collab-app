@@ -56,7 +56,7 @@ The service gets these from its environment. The hub sends the per-run values in
 ## A run, step by step
 
 1. **Receive the request** and claim the execution name. A second request for the same name is refused with `409`.
-2. **Exchange the lease** with `POST /api/v1/internal/executions/exchange`, giving the execution name. The hub returns the prompt, the agent's handle, the repository and branch, the session ID if the run belongs to a session, the bare message, whether the agent may write and whether the message asks for a push, and a runtime token. The exact fields are in [Architecture section 16](../architecture.md#163-exchange-runtime-to-hub). If the hub refuses, the run stops with exit code 3 (see [Execution](execution.md#one-use-run-leases)).
+2. **Exchange the lease** with `POST /api/v1/internal/executions/exchange`, giving the execution name. The hub returns the prompt, the agent's handle, the repository and branch, the session ID if the run belongs to a session, the bare message, whether the agent may write and whether the message asks for a push, and a runtime token. The exact fields are in [Architecture section 16](../architecture.md#163-exchange-runtime-to-hub). If the hub refuses, the run stops with exit code 3 (see [Execution](execution.md#one-use-run-leases)). A transient failure is retried for about 90 seconds, well inside the lease's 10 minutes: a connection error, a `5xx`, `408` or `429`, or a `403` that isn't the hub's own JSON answer (an edge or proxy answering while the hub redeploys). A refusal from the hub itself is not retried. If the hub used the lease but its answer was lost, the retry is refused with `lease_used`.
 3. **Report `started`.** If the harness is not supported, report `failed` and stop.
 4. **Read the Anthropic key** from Secret Manager. If that fails, report `failed` (`secret_unavailable`). The run never continues without its key.
 5. **Restore the session's saved state** (session runs only, when `SESSION_BUCKET` is set). The runtime downloads the session's archive. If there is one, it unpacks it into the session's working folder and the run continues from it (see [Saved session state](#saved-session-state)). If there is none, this is the first turn of the session, and the run starts from the transcript in the prompt.
@@ -69,7 +69,7 @@ The service gets these from its environment. The hub sends the per-run values in
 12. **Save the session's state** (session runs only). After a successful turn, the runtime packs the folder and the CLI's session files and uploads them. The turn is not reported complete until the upload succeeds. If the upload fails, the turn fails. A turn that failed, timed out or was cancelled is saved too, so the next message continues from what the agent had done.
 13. **Send the working folder summary** (session runs only). A `workspace` event carries the file list, this turn's changes and the diff. It is for display only: if it cannot be built or stored, the turn still completes.
 14. **Report the reply and finish**: `message`, then `completed`. On error, `failed` with a code and a short message.
-15. **Stop the proxy and clean up.** The proxy forgets the key. A session's working folder is deleted; the saved copy is what the next turn uses. Other runs use a temporary folder, which is also deleted.
+15. **Stop the proxy and clean up.** Claude Code runs in its own process group, and when it ends the whole group is stopped, so a program the agent left running, such as a dev server, does not outlive the run and hold memory or ports on an instance the next run may reuse. A program that moves itself into a new session (`setsid`) escapes this. The proxy forgets the key. A session's working folder is deleted; the saved copy is what the next turn uses. Other runs use a temporary folder, which is also deleted.
 
 The runtime sends a heartbeat every 30 seconds while the agent runs. A run that exceeds `RUN_TIMEOUT_SECONDS` is stopped. If the hub cancels the run, the runtime stops Claude Code at its next heartbeat.
 
@@ -100,7 +100,7 @@ The response is `200` once the run has ended, whatever its outcome. The `exit_co
 |---|---|
 | 0 | The run finished and the hub has the result. |
 | 1 | The run failed. A `failed` event was sent. |
-| 3 | The hub refused the exchange (for example, the lease was used or expired). Nothing was reported, because there is no token to report with. The hub's sweeper will fail the run. |
+| 3 | The hub refused the exchange (for example, the lease was used or expired), or could not be reached for 90 seconds. Nothing was reported, because there is no token to report with. The hub's sweeper will fail the run. |
 | 4 | The hub could not be reached while reporting. |
 
 The hub does not read `exit_code`. It is for the logs.

@@ -553,6 +553,8 @@ Refusals, with the body `{"detail": "<code>"}`:
 | 409 | `execution_mismatch` | The execution name is not the one the lease was bound to. |
 | 409 | `repository_not_allowed` | The repository is not on `GITHUB_ALLOWED_REPOS`. Refused before the lease is used. |
 
+The runtime does not retry these refusals. It retries a transient failure for about 90 seconds: a connection error, a `5xx`, `408` or `429`, or a `403` that isn't JSON from the hub (an edge answering while the hub redeploys).
+
 On success the hub marks the lease used and the invocation `accepted`. A refusal stops the run with exit code 3, and nothing is reported, because there is no runtime token to report with.
 
 ### 16.4 Events: runtime to hub

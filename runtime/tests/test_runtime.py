@@ -479,6 +479,90 @@ def _client_for(statuses: list[httpx.Response]) -> tuple[HubClient, list[httpx.R
     return HubClient("https://hub.example", http=httpx.Client(transport=httpx.MockTransport(handler)), backoff=0), seen
 
 
+def _exchange(client: HubClient) -> dict[str, Any]:
+    return client.exchange(lease="lease-secret-value", execution_name="service/x/abc")
+
+
+def test_the_exchange_is_retried_when_the_edge_answers_instead_of_the_hub() -> None:
+    client, seen = _client_for(
+        [httpx.Response(502, text="<html>Bad gateway</html>"), httpx.Response(200, json={"runtime_token": "t"})]
+    )
+    assert _exchange(client) == {"runtime_token": "t"}
+    assert len(seen) == 2
+    assert seen[-1].headers["authorization"] == "Bearer lease-secret-value"
+
+
+def test_the_exchange_is_retried_after_a_connection_error() -> None:
+    attempts: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(200, json={"runtime_token": "t"})
+
+    client = HubClient("https://hub.example", http=httpx.Client(transport=httpx.MockTransport(handler)), backoff=0)
+    assert _exchange(client) == {"runtime_token": "t"}
+    assert len(attempts) == 2
+
+
+def test_the_hub_refusing_a_lease_is_not_retried() -> None:
+    client, seen = _client_for([httpx.Response(409, json={"detail": "lease_used"})])
+    with pytest.raises(HubError) as refused:
+        _exchange(client)
+    assert refused.value.code == "lease_used" and len(seen) == 1
+
+
+def test_an_exchange_that_keeps_failing_gives_up_as_hub_unreachable() -> None:
+    from collab_runtime.hub import EXCHANGE_DELAYS
+
+    client, seen = _client_for([httpx.Response(503)])
+    with pytest.raises(HubError) as failed:
+        _exchange(client)
+    assert (failed.value.status_code, failed.value.code) == (503, "hub_unreachable")
+    assert len(seen) == len(EXCHANGE_DELAYS) + 1
+
+
+BACKGROUND_HARNESS = """
+import json, subprocess, sys
+# Like an agent leaving a dev server running: a child that outlives the harness, with its output detached.
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+open(sys.argv[1], "w").write(str(child.pid))
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok", "session_id": "s"}), flush=True)
+"""
+
+
+def _running(pid: int) -> bool:
+    """True while the process exists and is not a zombie waiting to be reaped."""
+    status = Path(f"/proc/{pid}/status")
+    try:
+        return "\nState:\tZ" not in status.read_text()
+    except FileNotFoundError:
+        return False
+
+
+@pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="needs Linux process groups and /proc")
+def test_programs_the_agent_left_running_are_stopped_when_the_run_ends(tmp_path: Path) -> None:
+    import time
+
+    pid_file = tmp_path / "child.pid"
+    command = _split(_write_fake_harness(tmp_path, BACKGROUND_HARNESS)) + [pid_file.as_posix()]
+    outcome = ClaudeRunner(timeout_seconds=20).run(
+        command=command,
+        api_key=API_KEY,
+        base_url="http://127.0.0.1:9",
+        workdir=str(tmp_path),
+        emit_text=lambda _t: None,
+    )
+    assert outcome.ok
+    child = int(pid_file.read_text())
+    deadline = time.monotonic() + 5
+    while _running(child) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _running(child)
+
+
 def test_a_403_that_is_not_the_hubs_own_answer_is_retried() -> None:
     client, seen = _client_for([httpx.Response(403, text="<html>Forbidden by edge</html>"), httpx.Response(200, json={})])
     client.post_event(runtime_token="t", event={"sequence": 0, "type": "started"})

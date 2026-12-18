@@ -10,6 +10,8 @@ log = logging.getLogger("collab.hub")
 
 EXCHANGE_PATH = "/api/v1/internal/executions/exchange"
 EVENTS_PATH = "/api/v1/internal/executions/events"
+# Seconds to wait before each retry of the lease exchange, at the default backoff: about 90 seconds in all.
+EXCHANGE_DELAYS = (2.0, 4.0, 8.0, 16.0, 30.0, 30.0)
 
 
 class HubError(Exception):
@@ -29,14 +31,32 @@ class HubClient:
         self._backoff = backoff
 
     def exchange(self, *, lease: str, execution_name: str) -> dict[str, Any]:
-        response = self._http.post(
-            self._base + EXCHANGE_PATH,
-            json={"execution_name": execution_name},
-            headers={"Authorization": f"Bearer {lease}"},
-        )
-        if response.status_code != 200:
-            raise HubError(response.status_code, _detail(response))
-        return dict(response.json())
+        """Trade the lease for the run's context. A transient failure, such as the edge answering while the hub
+        redeploys, is retried for about a minute and a half, well inside the lease's 10 minutes. If the hub did use
+        the lease before its answer was lost, the retry is refused with lease_used, the same end as no retry."""
+        last: Exception | None = None
+        for attempt, delay in enumerate((*EXCHANGE_DELAYS, None)):
+            try:
+                response = self._http.post(
+                    self._base + EXCHANGE_PATH,
+                    json={"execution_name": execution_name},
+                    headers={"Authorization": f"Bearer {lease}"},
+                )
+            except httpx.TransportError as error:
+                last = error
+            else:
+                if response.status_code == 200:
+                    return dict(response.json())
+                code = _detail(response)
+                if not _transient(response.status_code, code):
+                    raise HubError(response.status_code, code)
+                last = HubError(response.status_code, code)
+            if delay is None:
+                break
+            log.warning("lease exchange failed (try %d), retrying: %s", attempt + 1, last)
+            time.sleep(delay * self._backoff / 2.0)
+        log.error("lease exchange failed after %d tries: %s", len(EXCHANGE_DELAYS) + 1, last)
+        raise HubError(503, "hub_unreachable") from last
 
     def post_event(self, *, runtime_token: str, event: dict[str, Any]) -> None:
         """Send one event. Transient failures are retried; the sequence number makes retries safe."""
