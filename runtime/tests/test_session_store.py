@@ -102,7 +102,8 @@ def test_a_resumed_turn_uses_resume_and_a_first_turn_uses_session_id() -> None:
 def test_rebuildable_folders_are_left_out_of_the_archive(tmp_path) -> None:
     source = tmp_path / "source"
     _make_state(str(source))
-    for folder in ("node_modules/pkg", "repo/.venv/lib", "repo/src/__pycache__"):
+    test_output = ("repo/src/web/e2e/.out", "repo/test-results/run", "repo/playwright-report", "repo/coverage")
+    for folder in ("node_modules/pkg", "repo/.venv/lib", "repo/src/__pycache__", *test_output):
         os.makedirs(os.path.join(str(source), folder), exist_ok=True)
         with open(os.path.join(str(source), folder, "big.bin"), "wb") as f:
             f.write(b"x" * 1024)
@@ -115,6 +116,7 @@ def test_rebuildable_folders_are_left_out_of_the_archive(tmp_path) -> None:
     assert "repo/src/main.py" in names
     assert "repo/docs/plan.md" in names
     assert not [n for n in names if "node_modules" in n or ".venv" in n or "__pycache__" in n]
+    assert not [n for n in names if any(folder in n for folder in test_output)]
 
 
 def test_tracked_files_in_a_rebuildable_folder_are_kept_and_untracked_ones_are_not(tmp_path) -> None:

@@ -63,8 +63,23 @@ class GcsSessionStore:
         blob.upload_from_string(data, content_type="application/gzip")
 
 
-# Folders that are rebuilt from source and can be very large. They are left out, so the archive stays small.
-EXCLUDED_DIRS = frozenset({"node_modules", ".venv", "venv", "__pycache__", ".next", ".cache", ".gradle"})
+# Folders that are rebuilt from source, or hold throwaway test output such as screenshots, and can be very large.
+# They are left out, so the archive stays small. A session once passed the size limit with 270 MB of parity screenshots.
+EXCLUDED_DIRS = frozenset(
+    {
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".next",
+        ".cache",
+        ".gradle",
+        ".out",
+        "test-results",
+        "playwright-report",
+        "coverage",
+    }
+)
 
 
 def _tracked_files(repo: str) -> set[str]:

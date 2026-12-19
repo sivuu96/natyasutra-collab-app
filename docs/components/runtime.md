@@ -109,15 +109,15 @@ The hub does not read `exit_code`. It is for the logs.
 
 Each session's state is one archive in the bucket `natyasutra-agent-sessions`, named `sessions/<session id>.tar.gz`. It holds two things:
 
-- **The repository folder** as the agent left it, including uncommitted changes and the `.git` history. Folders that are rebuilt from source (`node_modules`, virtual environments, caches, `__pycache__`) and links are left out.
+- **The repository folder** as the agent left it, including uncommitted changes and the `.git` history. Folders that are rebuilt from source (`node_modules`, virtual environments, caches, `__pycache__`, `.next`), folders of throwaway test output (`.out`, `test-results`, `playwright-report`, `coverage`) and links are left out. Files git tracks in those folders are kept.
 - **The CLI's session files**: the conversation file for the session (every prompt, reply and tool result), and the CLI's small configuration file.
 
 Rules:
 
-- **Save** happens after each successful turn, before the turn is reported complete. A turn that failed (including hitting a usage limit), timed out or was cancelled is also saved, with the conversation and files as far as the agent got, so "continue" picks up from there. A failed save after a failed turn is only logged; the turn's own failure is what is reported. Only a turn whose CLI never started saves nothing.
+- **Save** happens after each successful turn, before the turn is reported complete. A turn that failed (including hitting a usage limit), timed out or was cancelled is also saved, with the conversation and files as far as the agent got, so "continue" picks up from there. The failed turn's own error is what is reported, with a note saying whether its work was kept: "The work so far is saved…" or, when the save failed, that the next message starts from the previous reply (and, for `session_too_large`, to ask the agent to delete large files). The whole message stays within the hub's 500-character limit. Only a turn whose CLI never started saves nothing.
 - **Restore** happens before the agent starts. Restoring is strict: an archive may hold only the repository, the CLI's session files and its configuration file. Any link, or any other path, is refused before anything is written, and the turn fails with `session_state_invalid`.
 - **Resume** uses the CLI's `--resume <session id>`. The first turn of a session uses `--session-id`, so the CLI creates the conversation under the session's ID.
-- **Size.** An archive above 300 MB is refused, and the turn fails with `session_too_large` rather than keeping a partial copy.
+- **Size.** An archive above 300 MB is refused, and the turn fails with `session_too_large` rather than keeping a partial copy. The previous save is kept. On 19 Dec 2026 a session reached this limit with 270 MB of parity screenshots in `e2e/.out`, which is why test output is now left out.
 - **Retention.** The bucket's lifecycle rule deletes an archive 60 days after its last save. The bucket keeps deleted and overwritten objects for 7 days (soft delete).
 - **Access.** Only the runtime's service account can read or write the bucket.
 

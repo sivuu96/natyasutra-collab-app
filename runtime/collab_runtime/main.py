@@ -50,6 +50,20 @@ log = logging.getLogger("collab.runtime")
 
 SUPPORTED_HARNESSES = {"claude_code"}
 
+FAILURE_MESSAGE_LIMIT = 500  # the hub's limit on a failed event's message
+
+# What a failed turn's message adds about its work, so people know whether to continue or to send it again.
+SAVED_AFTER_FAILURE = "The work so far is saved: send a message such as 'continue' to carry on from there."
+TOO_LARGE_AFTER_FAILURE = (
+    "Its work could not be saved because the session's files are over the size limit, so the next message starts "
+    "from the previous reply. Ask the agent to delete large files it does not need, such as screenshots."
+)
+NOT_SAVED_AFTER_FAILURE = "Its work could not be saved, so the next message starts from the previous reply."
+TOO_LARGE_AFTER_REPLY = (
+    "The reply could not be saved because the session's files are over the size limit, so it is not kept. Ask the "
+    "agent to delete large files it does not need, such as screenshots, then send the message again."
+)
+
 # Timing is logged as milliseconds since the run began. Each run sets its own start when it begins.
 _RUN_START: ContextVar[float] = ContextVar("run_start", default=0.0)
 
@@ -274,6 +288,7 @@ def _report_run(
 
         summary_dir: str | None = None  # the repository folder a session's summary is taken from
         baseline: workspace.Scan | None = None
+        failure_note = ""  # added to a failed turn's message: whether the turn's work was kept
         with _workspace(session_id) as workdir:
             home_dir = os.path.join(workdir, "home")
             os.makedirs(home_dir, exist_ok=True)
@@ -392,24 +407,33 @@ def _report_run(
             _mark("agent_finished")
             if session_id and session_store is not None and (not outcome.ok or run_finished.is_set()):
                 # A turn that failed, timed out or was cancelled keeps what the agent did, so the next message can
-                # continue from there. A failed save is only logged: the turn has already failed.
+                # continue from there. The turn's own failure is what gets reported; the message says whether its
+                # work was kept, so people know whether to continue or to send the message again.
                 if outcome.error_code != "harness_missing":
                     try:
                         session_store.put(session_id, pack(workdir))
                         _mark("session_saved_after_failure")
+                        failure_note = SAVED_AFTER_FAILURE
                     except Exception as error:  # noqa: BLE001 - the turn's own failure is what gets reported
-                        log.error("session state not saved after a failed turn: %s", type(error).__name__)
+                        code = error.code if isinstance(error, ArchiveError) else type(error).__name__
+                        log.error("session state not saved after a failed turn: %s", code)
+                        failure_note = TOO_LARGE_AFTER_FAILURE if code == "session_too_large" else NOT_SAVED_AFTER_FAILURE
             elif session_id and session_store is not None:
                 # The turn is reported complete only after its state is saved. If the save fails, the turn fails.
                 try:
                     session_store.put(session_id, pack(workdir))
                     _mark("session_saved")
                 except Exception as error:  # noqa: BLE001 - a turn whose state is not saved must not look complete
-                    log.error("session state not saved: %s", type(error).__name__)
+                    code = error.code if isinstance(error, ArchiveError) else type(error).__name__
+                    log.error("session state not saved: %s", code)
                     sequencer.send(
                         "failed",
-                        code="session_state_not_saved",
-                        message="The conversation could not be saved, so this reply is not kept. Send the message again.",
+                        code="session_too_large" if code == "session_too_large" else "session_state_not_saved",
+                        message=(
+                            TOO_LARGE_AFTER_REPLY
+                            if code == "session_too_large"
+                            else "The conversation could not be saved, so this reply is not kept. Send the message again."
+                        ),
                     )
                     return 1
             if baseline is not None and summary_dir is not None and outcome.ok and not run_finished.is_set():
@@ -428,7 +452,10 @@ def _report_run(
             sequencer.send("completed")
             _mark("completed")
             return 0
-        sequencer.send("failed", code=outcome.error_code or "runtime_failed", message=outcome.error_message)
+        # The hub takes at most FAILURE_MESSAGE_LIMIT characters, so the error's own text is shortened to fit the note.
+        room = FAILURE_MESSAGE_LIMIT - (len(failure_note) + 1 if failure_note else 0)
+        message = f"{(outcome.error_message or '')[:room]} {failure_note}".strip()
+        sequencer.send("failed", code=outcome.error_code or "runtime_failed", message=message)
         return 1
     except HubError as error:
         log.error("hub refused or unreachable while reporting: %s %s", error.status_code, error.code)

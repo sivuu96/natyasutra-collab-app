@@ -19,7 +19,16 @@ from collab_runtime.harness import (
     redact,
 )
 from collab_runtime.hub import HubClient, HubError
-from collab_runtime.main import Config, run
+from collab_runtime.main import (
+    FAILURE_MESSAGE_LIMIT,
+    NOT_SAVED_AFTER_FAILURE,
+    SAVED_AFTER_FAILURE,
+    TOO_LARGE_AFTER_FAILURE,
+    TOO_LARGE_AFTER_REPLY,
+    Config,
+    run,
+)
+from collab_runtime.session_store import ArchiveError
 
 API_KEY = "sk-ant-api03-TESTKEYVALUE12345"
 
@@ -76,6 +85,11 @@ sys.stderr.write("no json here")
 SLOW_HARNESS = """
 import time
 time.sleep(30)
+"""
+
+LONG_STDERR_HARNESS = """
+import sys
+sys.stderr.write("x" * 2000)
 """
 
 
@@ -221,14 +235,17 @@ SESSION = "22222222-2222-2222-2222-222222222222"
 
 
 class FakeStore:
-    def __init__(self, *, fail_put: bool = False) -> None:
+    def __init__(self, *, fail_put: bool = False, too_large: bool = False) -> None:
         self.fail_put = fail_put
+        self.too_large = too_large
         self.saved: list[str] = []
 
     def get(self, _session_id: str) -> bytes | None:
         return None
 
     def put(self, session_id: str, _data: bytes) -> None:
+        if self.too_large:
+            raise ArchiveError("session_too_large")
         if self.fail_put:
             raise RuntimeError("bucket unavailable")
         self.saved.append(session_id)
@@ -267,12 +284,49 @@ def test_a_timed_out_session_turn_still_saves_its_state(tmp_path: Path) -> None:
     code, hub = _session_run(tmp_path, SLOW_HARNESS, store, timeout=1)
     assert code == 1 and store.saved == [SESSION]
     assert hub.events[-1]["code"] == "timeout"
+    # The message says the work was kept, so people know to continue rather than send the message again.
+    assert hub.events[-1]["message"] == f"The run exceeded its time limit. {SAVED_AFTER_FAILURE}"
 
 
 def test_a_failed_save_after_a_failed_turn_keeps_the_turns_own_failure(tmp_path: Path) -> None:
     code, hub = _session_run(tmp_path, ERROR_HARNESS, FakeStore(fail_put=True))
     assert code == 1
     assert hub.events[-1]["code"] == "harness_error"
+    assert hub.events[-1]["message"].endswith(NOT_SAVED_AFTER_FAILURE)
+
+
+def test_a_timed_out_turn_too_large_to_save_says_its_work_was_lost(tmp_path: Path) -> None:
+    code, hub = _session_run(tmp_path, SLOW_HARNESS, FakeStore(too_large=True), timeout=1)
+    assert code == 1
+    assert hub.events[-1]["code"] == "timeout"
+    assert hub.events[-1]["message"] == f"The run exceeded its time limit. {TOO_LARGE_AFTER_FAILURE}"
+
+
+def test_a_completed_turn_too_large_to_save_fails_with_its_own_code(tmp_path: Path) -> None:
+    code, hub = _session_run(tmp_path, SUCCESS_HARNESS, FakeStore(too_large=True))
+    assert code == 1
+    assert hub.events[-1]["type"] == "failed"
+    assert hub.events[-1]["code"] == "session_too_large"
+    assert hub.events[-1]["message"] == TOO_LARGE_AFTER_REPLY
+
+
+def test_a_failure_message_with_its_note_fits_the_hubs_limit(tmp_path: Path) -> None:
+    harness = _write_fake_harness(tmp_path, LONG_STDERR_HARNESS)
+    hub = FakeHub()
+    hub.context["session_id"] = SESSION
+    code = run(
+        _config(harness),
+        **_identity(),
+        hub=hub,  # type: ignore[arg-type]
+        read_secret=lambda _p, _n: API_KEY,
+        runner=ClaudeRunner(timeout_seconds=20),
+        session_store=FakeStore(too_large=True),  # type: ignore[arg-type]
+    )
+    assert code == 1
+    message = hub.events[-1]["message"]
+    assert hub.events[-1]["code"] == "no_result"
+    # 300 characters of the error's output and the longest note would be over the limit together.
+    assert len(message) <= FAILURE_MESSAGE_LIMIT and message.endswith(TOO_LARGE_AFTER_FAILURE)
 
 
 def test_a_refused_lease_stops_before_any_work(tmp_path: Path) -> None:

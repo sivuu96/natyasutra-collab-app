@@ -423,7 +423,7 @@ A cancelled run stops at its next heartbeat, within 30 seconds, when the hub ref
 | Browser disconnects | It reconnects and replays saved events. Live-only text is missed. |
 | The session's state cannot be loaded | `failed` with `session_state_unavailable`. The agent is not started. |
 | The session's state is refused (unsafe contents) | `failed` with `session_state_invalid`. Nothing from the archive is kept. |
-| The session's state cannot be saved | `failed` with `session_state_not_saved`, and the reply is not shown. The next turn starts from the last saved state, so send the message again. |
+| The session's state cannot be saved | `failed` with `session_state_not_saved` (or `session_too_large` when the archive is over 300 MB), and the reply is not shown. The next turn starts from the last saved state, so send the message again. After a turn that already failed, the failure's message says instead whether its work was saved. |
 | The working folder summary cannot be stored | The turn still completes. A warning is logged, and the panel keeps the previous summary. |
 | Reset email cannot be sent | The request still answers the same way. The operator sees the error in the logs. |
 
